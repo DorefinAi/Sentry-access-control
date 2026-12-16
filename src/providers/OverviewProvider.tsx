@@ -1,14 +1,13 @@
 "use client";
 
-// One overview poll for the whole app, plus the replay moment. Every monitor
-// screen (Overview, Pipelines, a system) reads `board`: the live board,
-// or the board as it stood at `replayAt`. The nav badge always reads `live`.
-// It also keeps the server clock in sync (see lib/clock.ts).
-import { createContext, ReactNode, useContext, useEffect, useMemo, useState } from "react";
+// One overview poll for the whole app, plus the replay moment, global time range (1h/24h/7d),
+// and search filter. Every monitor screen reads `board`: live or replayed.
+import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { getOverview } from "@/lib/api";
 import { syncClock } from "@/lib/clock";
+import { invalidate } from "@/lib/invalidate";
 import { ApiState, useApi } from "@/hooks/useApi";
-import type { Overview } from "@/types/control";
+import type { Overview, OverviewRange } from "@/types/control";
 
 interface Boards {
   live: ApiState<Overview>;
@@ -17,6 +16,11 @@ interface Boards {
   replayAt: string | null;
   replay: ApiState<Overview> | null;
   setReplay: (iso: string | null) => void;
+  timeRange: OverviewRange;
+  setTimeRange: (r: OverviewRange) => void;
+  searchQuery: string;
+  setSearchQuery: (q: string) => void;
+  refreshAll: () => void;
 }
 
 const OverviewContext = createContext<Boards | null>(null);
@@ -33,10 +37,11 @@ export function useOverview() {
 }
 
 export default function OverviewProvider({ children }: { children: ReactNode }) {
-  const live = useApi("overview", getOverview, { refreshMs: 30_000 });
+  const [timeRange, setTimeRange] = useState<OverviewRange>("24h");
+  const [searchQuery, setSearchQuery] = useState("");
+  const live = useApi(`overview:${timeRange}`, (s) => getOverview(s, undefined, timeRange), { refreshMs: 30_000, keepPrevious: true });
   const [replayAt, setReplay] = useState<string | null>(null);
-  // While scrubbing, the last replayed board stays up until the next one answers
-  const past = useApi(replayAt ? `overview@${replayAt}` : null, (s) => getOverview(s, replayAt!), { keepPrevious: true });
+  const past = useApi(replayAt ? `overview@${replayAt}:${timeRange}` : null, (s) => getOverview(s, replayAt!, timeRange), { keepPrevious: true });
 
   const generatedAt = live.data?.generatedAt;
   const failed = !!live.error;
@@ -45,9 +50,26 @@ export default function OverviewProvider({ children }: { children: ReactNode }) 
     else if (failed) syncClock(null);
   }, [generatedAt, failed]);
 
+  const refreshAll = useCallback(() => {
+    live.reload();
+    if (replayAt) past.reload();
+    invalidate("overview", "alerts", "notifications", "changes", "systems");
+  }, [live, past, replayAt]);
+
   const value = useMemo<Boards>(
-    () => ({ live, board: replayAt && past.data ? past.data : live.data, replayAt, replay: replayAt ? past : null, setReplay }),
-    [live, past, replayAt]
+    () => ({
+      live,
+      board: replayAt && past.data ? past.data : live.data,
+      replayAt,
+      replay: replayAt ? past : null,
+      setReplay,
+      timeRange,
+      setTimeRange,
+      searchQuery,
+      setSearchQuery,
+      refreshAll,
+    }),
+    [live, past, replayAt, timeRange, searchQuery, refreshAll],
   );
   return <OverviewContext.Provider value={value}>{children}</OverviewContext.Provider>;
 }

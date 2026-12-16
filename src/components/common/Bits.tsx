@@ -12,12 +12,12 @@ import type { Evidence } from "@/types/control";
 import { DISPLAY_STACK, MONO_STACK } from "@/providers/MuiProvider";
 import { Panel } from "./Panel";
 
-export const cardSx = { border: 1, borderColor: "divider", borderRadius: "2px", bgcolor: "background.paper" } as const;
+export const cardSx = { border: 1, borderColor: "divider", borderRadius: "8px", bgcolor: "background.paper", boxShadow: "0 1px 2px rgba(17, 24, 39, 0.03)" } as const;
 
-/** A console panel designation: small, upper case, in the display face. Labels only, never content. */
+/** A compact section label. */
 export function ConsoleLabel({ children, component = "span", id, sx }: { children: ReactNode; component?: "span" | "h2" | "h3" | "p"; id?: string; sx?: SxProps<Theme> }) {
   return (
-    <Typography component={component} id={id} sx={{ fontFamily: DISPLAY_STACK, fontSize: "0.75rem", fontWeight: 600, letterSpacing: "0.08em", textTransform: "uppercase", color: "text.secondary", lineHeight: 1.3, ...sx }}>
+    <Typography component={component} id={id} sx={{ fontFamily: DISPLAY_STACK, fontSize: "0.75rem", fontWeight: 600, letterSpacing: "0.04em", textTransform: "uppercase", color: "text.secondary", lineHeight: 1.3, ...sx }}>
       {children}
     </Typography>
   );

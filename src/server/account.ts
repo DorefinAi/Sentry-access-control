@@ -24,7 +24,7 @@ const DENSITIES: Preferences["density"][] = ["comfortable", "compact"];
 const LANDINGS: LandingPage[] = ["/", "/pipelines", "/alerts", "/logs"];
 
 export const DEFAULT_PREFERENCES: Preferences = {
-  theme: "system",
+  theme: "light",
   density: "comfortable",
   notify: { kinds: NOTIFICATION_KINDS, critical: true },
   defaultLanding: "/",

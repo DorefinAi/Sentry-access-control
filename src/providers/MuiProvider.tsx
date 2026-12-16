@@ -1,10 +1,9 @@
 "use client";
 
-// Mission-control theme. One token table drives both modes: dark is the night ops
-// room, light is the daylight ops room with the same structure. State colours
-// (nominal / amber / red) are used only for state; brand phosphor only for data
-// that moves (packets, traces, the replay cursor). Tokens are also exposed as
-// --ops-* CSS variables so hand-drawn SVG instruments use the same values.
+// Light-first Cloudflare-inspired theme with optional dark mode.
+// White cards (#FFFFFF) on #F9FAFB canvas, 1px #E5E7EB borders, Inter/system font,
+// tabular numbers, Cloudflare Blue (#0051C3) and Orange (#F6821F) accents,
+// and green/amber/red status dots.
 import React, { createContext, ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { CssBaseline, ThemeProvider, createTheme } from "@mui/material";
 
@@ -21,47 +20,56 @@ interface Appearance {
   toggleTheme: () => void;
 }
 
-const ThemeContext = createContext<Appearance>({ mode: "dark", theme: "dark", density: "comfortable", setTheme: () => {}, setDensity: () => {}, toggleTheme: () => {} });
+const ThemeContext = createContext<Appearance>({
+  mode: "light",
+  theme: "light",
+  density: "comfortable",
+  setTheme: () => {},
+  setDensity: () => {},
+  toggleTheme: () => {},
+});
 
 export const useThemeMode = () => useContext(ThemeContext);
 
 const CACHE_KEY = "sentry.appearance";
 
-export const FONT_STACK = 'var(--font-ui), var(--font-devanagari), "Nirmala UI", system-ui, sans-serif';
-export const DISPLAY_STACK = 'var(--font-display), var(--font-ui), system-ui, sans-serif';
-export const MONO_STACK = 'var(--font-mono), ui-monospace, "Cascadia Mono", Consolas, monospace';
+export const FONT_STACK = 'var(--font-ui), "Inter", var(--font-devanagari), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+export const DISPLAY_STACK = FONT_STACK;
+export const MONO_STACK = 'var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 
 export const TOKENS = {
-  dark: {
-    ground: "#060A12",
-    panel: "#0C1322",
-    raised: "#121B2E",
-    screen: "#070D18", // the inset display inside a panel
-    bezel: "#22304D", // instrument rims and module frames
-    line: "#1B2740",
-    grid: "rgba(92, 200, 255, 0.035)",
-    ink: "#DCE6F5",
-    dim: "#8A9BB8",
-    brand: "#5CC8FF",
-    ok: "#3DDC97",
-    warn: "#FFB020",
-    red: "#FF5C61",
-    onState: "#06101C",
-  },
   light: {
-    ground: "#E8EDF3",
+    ground: "#F9FAFB",
     panel: "#FFFFFF",
-    raised: "#F5F8FB",
-    screen: "#F3F6FA",
-    bezel: "#C3CEDC",
-    line: "#D3DBE6",
-    grid: "rgba(10, 111, 160, 0.05)",
-    ink: "#0A1426",
-    dim: "#4E5D77",
-    brand: "#0A6FA0",
-    ok: "#0B7A53",
-    warn: "#B45309",
-    red: "#C42B2B",
+    raised: "#F3F4F6",
+    screen: "#F9FAFB",
+    bezel: "#D1D5DB",
+    line: "#E5E7EB",
+    grid: "transparent",
+    ink: "#111827",
+    dim: "#6B7280",
+    brand: "#0051C3",
+    accent: "#F6821F",
+    ok: "#16A34A",
+    warn: "#D97706",
+    red: "#DC2626",
+    onState: "#FFFFFF",
+  },
+  dark: {
+    ground: "#0F172A",
+    panel: "#1E293B",
+    raised: "#273549",
+    screen: "#0F172A",
+    bezel: "#334155",
+    line: "#334155",
+    grid: "transparent",
+    ink: "#F8FAFC",
+    dim: "#94A3B8",
+    brand: "#3B82F6",
+    accent: "#F6821F",
+    ok: "#22C55E",
+    warn: "#F59E0B",
+    red: "#EF4444",
     onState: "#FFFFFF",
   },
 } as const;
@@ -69,20 +77,19 @@ export const TOKENS = {
 export type Tokens = (typeof TOKENS)[ThemeMode];
 
 export default function MuiProvider({ children }: { children: ReactNode }) {
-  // Dark is the ops-room default; the server's preferences replace this once loaded
-  const [theme, setThemeState] = useState<ThemeChoice>("dark");
+  // Light-first default; saved local preference or user preference overrides once loaded
+  const [theme, setThemeState] = useState<ThemeChoice>("light");
   const [density, setDensityState] = useState<Density>("comfortable");
-  const [systemDark, setSystemDark] = useState(true);
+  const [systemDark, setSystemDark] = useState(false);
 
   useEffect(() => {
     /* eslint-disable react-hooks/set-state-in-effect -- restore the cached appearance after hydration */
     try {
-      // The local copy paints the right theme before the server answers
       const saved = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null") as { theme?: ThemeChoice; density?: Density } | null;
       if (saved?.theme === "light" || saved?.theme === "dark" || saved?.theme === "system") setThemeState(saved.theme);
       if (saved?.density === "compact" || saved?.density === "comfortable") setDensityState(saved.density);
     } catch {
-      // Storage blocked; stay on the defaults
+      // Storage blocked; stay on light-first defaults
     }
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     setSystemDark(mq.matches);
@@ -116,19 +123,25 @@ export default function MuiProvider({ children }: { children: ReactNode }) {
       palette: {
         mode,
         primary: { main: t.brand, contrastText: t.onState },
+        secondary: { main: t.accent, contrastText: "#FFFFFF" },
         background: { default: t.ground, paper: t.panel },
         text: { primary: t.ink, secondary: t.dim },
         divider: t.line,
         warning: { main: t.warn, contrastText: t.onState },
         success: { main: t.ok, contrastText: t.onState },
         error: { main: t.red, contrastText: t.onState },
+        action: {
+          selected: mode === "light" ? "#EFF6FF" : "rgba(59, 130, 246, 0.16)",
+          hover: mode === "light" ? "#F3F4F6" : "rgba(148, 163, 184, 0.08)",
+        },
       },
-      shape: { borderRadius: 6 },
-      // Compact tightens every gap and padding by a quarter
+      shape: { borderRadius: 8 },
       spacing: density === "compact" ? 6 : 8,
       typography: {
         fontFamily: FONT_STACK,
         fontSize: 13,
+        h1: { fontWeight: 600, letterSpacing: "-0.015em" },
+        h2: { fontWeight: 600, letterSpacing: "-0.01em" },
         body1: { fontSize: "0.875rem", lineHeight: 1.5 },
         body2: { fontSize: "0.8125rem", lineHeight: 1.5 },
         button: { fontSize: "0.8125rem", fontWeight: 600 },
@@ -143,13 +156,13 @@ export default function MuiProvider({ children }: { children: ReactNode }) {
               "--ops-raised": t.raised,
               "--ops-screen": t.screen,
               "--ops-bezel": t.bezel,
-              // Scanlines only in the night room; daylight screens stay clean
-              "--ops-scan": mode === "dark" ? "repeating-linear-gradient(0deg, rgba(92, 200, 255, 0.025) 0px, rgba(92, 200, 255, 0.025) 1px, transparent 1px, transparent 3px)" : "none",
+              "--ops-scan": "none",
               "--ops-line": t.line,
               "--ops-grid": t.grid,
               "--ops-ink": t.ink,
               "--ops-dim": t.dim,
               "--ops-brand": t.brand,
+              "--ops-accent": t.accent,
               "--ops-ok": t.ok,
               "--ops-warn": t.warn,
               "--ops-red": t.red,
@@ -157,9 +170,7 @@ export default function MuiProvider({ children }: { children: ReactNode }) {
             },
             body: {
               backgroundColor: t.ground,
-              // A faint plotting grid, static; the console's paper
-              backgroundImage: `linear-gradient(${t.grid} 1px, transparent 1px), linear-gradient(90deg, ${t.grid} 1px, transparent 1px)`,
-              backgroundSize: "32px 32px",
+              color: t.ink,
               fontVariantNumeric: "tabular-nums",
             },
           },
@@ -168,24 +179,24 @@ export default function MuiProvider({ children }: { children: ReactNode }) {
         MuiButton: {
           defaultProps: { disableElevation: true },
           styleOverrides: {
-            root: { borderRadius: 6, textTransform: "none", minHeight: 34, fontSize: "0.8125rem" },
-            outlined: { borderColor: t.line, color: t.ink, "&:hover": { borderColor: t.brand, background: "transparent" } },
+            root: { borderRadius: 6, textTransform: "none", minHeight: 34, fontSize: "0.8125rem", fontWeight: 600 },
+            outlined: { borderColor: t.line, color: t.ink, backgroundColor: t.panel, "&:hover": { borderColor: t.brand, backgroundColor: t.raised } },
             text: { color: t.ink },
           },
         },
         MuiIconButton: { styleOverrides: { root: { color: t.ink } } },
         MuiInputBase: { styleOverrides: { root: { fontSize: "0.875rem" } } },
         MuiOutlinedInput: { styleOverrides: { root: { borderRadius: 6, backgroundColor: t.panel }, notchedOutline: { borderColor: t.line } } },
-        MuiPaper: { styleOverrides: { root: { borderRadius: 6, backgroundImage: "none" } } },
+        MuiPaper: { styleOverrides: { root: { borderRadius: 8, backgroundImage: "none" } } },
         MuiDrawer: { styleOverrides: { paper: { borderRadius: 0, backgroundColor: t.panel } } },
-        MuiPopover: { styleOverrides: { paper: { boxShadow: "0 8px 28px rgba(0, 0, 0, 0.35)", border: `1px solid ${t.line}` } } },
-        MuiMenu: { styleOverrides: { paper: { boxShadow: "0 8px 28px rgba(0, 0, 0, 0.35)", borderRadius: 6 } } },
-        MuiDialog: { styleOverrides: { paper: { boxShadow: "0 8px 28px rgba(0, 0, 0, 0.35)", border: `1px solid ${t.line}` } } },
-        MuiTooltip: { styleOverrides: { tooltip: { fontSize: "0.75rem", backgroundColor: t.raised, color: t.ink, border: `1px solid ${t.line}` } } },
-        MuiTab: { styleOverrides: { root: { textTransform: "none", fontWeight: 600, minHeight: 44, color: t.dim, "&.Mui-selected": { color: t.ink } } } },
-        MuiTabs: { styleOverrides: { root: { minHeight: 44 }, indicator: { backgroundColor: t.brand, height: 2 } } },
-        MuiChip: { styleOverrides: { root: { borderRadius: 4, fontWeight: 500 }, outlined: { borderColor: t.line } } },
-        MuiTableCell: { styleOverrides: { root: { borderColor: t.line }, head: { color: t.dim, fontWeight: 600 } } },
+        MuiPopover: { styleOverrides: { paper: { boxShadow: "0 10px 25px rgba(17, 24, 39, 0.08)", border: `1px solid ${t.line}` } } },
+        MuiMenu: { styleOverrides: { paper: { boxShadow: "0 10px 25px rgba(17, 24, 39, 0.08)", borderRadius: 8, border: `1px solid ${t.line}` } } },
+        MuiDialog: { styleOverrides: { paper: { boxShadow: "0 16px 40px rgba(17, 24, 39, 0.14)", border: `1px solid ${t.line}` } } },
+        MuiTooltip: { styleOverrides: { tooltip: { fontSize: "0.75rem", backgroundColor: mode === "light" ? "#111827" : t.raised, color: "#FFFFFF", border: `1px solid ${t.line}` } } },
+        MuiTab: { styleOverrides: { root: { textTransform: "none", fontWeight: 600, minHeight: 42, color: t.dim, "&.Mui-selected": { color: t.brand } } } },
+        MuiTabs: { styleOverrides: { root: { minHeight: 42 }, indicator: { backgroundColor: t.brand, height: 2 } } },
+        MuiChip: { styleOverrides: { root: { borderRadius: 6, fontWeight: 500 }, outlined: { borderColor: t.line } } },
+        MuiTableCell: { styleOverrides: { root: { borderColor: t.line, fontVariantNumeric: "tabular-nums" }, head: { color: t.dim, fontWeight: 600, fontSize: "0.75rem", textTransform: "uppercase", letterSpacing: "0.04em" } } },
         MuiSkeleton: { styleOverrides: { root: { backgroundColor: t.raised } } },
       },
     });

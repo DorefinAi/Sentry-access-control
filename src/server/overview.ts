@@ -1,4 +1,4 @@
-import type { Overview } from "@/types/control";
+import type { Overview, OverviewRange } from "@/types/control";
 import { dayNarrative, headlineFor, missingLine } from "./ai/summary";
 import { latestChange } from "./changes";
 import { listFixes } from "./fixes";
@@ -8,10 +8,10 @@ import { buildPipelines } from "./pipelines";
 import { systemsFor, worst } from "./systems";
 import { istDate, nowIso } from "./time";
 
-export function buildOverview(m: Moment): Overview {
+export function buildOverview(m: Moment, range: OverviewRange = "24h"): Overview {
   const now = nowIso();
   const pipelines = buildPipelines(m);
-  const systems = systemsFor(m);
+  const systems = systemsFor(m, range);
   const uptime = stackUptime(m);
   const sam = m.ops.samvadia.summary;
   const soc = m.ops.socia.summary;
@@ -39,16 +39,18 @@ export function buildOverview(m: Moment): Overview {
     systems,
     uptime,
     streaks: streaks(m, systems),
-    telemetry: telemetry(m),
+    telemetry: telemetry(m, range),
     gauges: gauges(m, uptime),
     lastChange: latestChange(m.atMs),
+    range,
+    activeAlerts: m.alerts.filter((a) => a.state !== "resolved").slice(0, 15),
   };
 }
 
 // No `at` is the live board; `at` replays today up to that moment from stored history.
-export function getOverview(at?: string | null): Overview {
-  if (at === undefined || at === null || at === "") return buildOverview(liveMoment());
-  return buildOverview(momentAt(parseReplayAt(at)));
+export function getOverview(at?: string | null, range: OverviewRange = "24h"): Overview {
+  if (at === undefined || at === null || at === "") return buildOverview(liveMoment(), range);
+  return buildOverview(momentAt(parseReplayAt(at)), range);
 }
 
 export function liveGauges() {

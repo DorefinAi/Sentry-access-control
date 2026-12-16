@@ -4,7 +4,7 @@ import type { LauncherApp } from "@/types/control";
 import { headlineFor } from "./ai/summary";
 import { FRONTEND_URLS } from "./catalog";
 import { liveMoment } from "./moment";
-import { systemsFor, worst } from "./systems";
+import { systemsFor } from "./systems";
 
 export function listLauncher(): LauncherApp[] {
   const m = liveMoment();
@@ -23,7 +23,9 @@ export function listLauncher(): LauncherApp[] {
       product: "Sentry",
       description: "This control centre: status, alerts, logs, traces and reports.",
       url: "/",
-      health: worst(systems.map((x) => x.health)),
+      // The card is for this console, which is up because it is answering this request.
+      // Problems in other systems show in the detail line, not as Sentry being down.
+      health: "ok",
       detail: headlineFor(m.alerts),
       signIn: "Console login (username + password)",
     },

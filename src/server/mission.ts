@@ -1,7 +1,7 @@
 // The mission-control readouts, all from stored history: telemetry from ops snapshots and the logs
 // table, streaks and uptime from health samples, gauges from the moment's ops summaries. Each takes
 // the moment it describes, so the live board and a replay are built by the same code.
-import type { Gauge, Health, StackUptime, System, TelemetryPoint, UptimeStreak } from "@/types/control";
+import type { Gauge, Health, OverviewRange, StackUptime, System, TelemetryPoint, UptimeStreak } from "@/types/control";
 import { db } from "./db";
 import { errorsPerBucket } from "./logs";
 import type { Moment } from "./moment";
@@ -34,8 +34,27 @@ function samvadiaPoints(fromMs: number, toMs: number): SnapPoint[] {
   return rows.map((r) => ({ atMs: r.at_ms, untilMs: r.until_ms, storiesIn: typeof r.n === "number" ? r.n : null, octopusOkAt: r.oct }));
 }
 
-/** Today's activity in 10-minute buckets up to the moment. */
-export function telemetry(m: Moment): TelemetryPoint[] {
+/** Activity buckets for the selected range ("1h", "24h", or "7d") up to the moment. */
+export function telemetry(m: Moment, range: OverviewRange = "24h"): TelemetryPoint[] {
+  if (range === "7d") {
+    const bucketMs = 6 * 3_600_000; // 6-hour buckets across 7 days (28 points)
+    const start = m.atMs - 7 * DAY;
+    const end = m.atMs;
+    const points = samvadiaPoints(start, end);
+    const errors = errorsPerBucket(start, end + 1, bucketMs);
+    const buckets = Math.max(1, Math.ceil((end - start + 1) / bucketMs));
+    const polls = new Set(points.map((p) => p.octopusOkAt).filter((x): x is string => !!x).map((x) => Date.parse(x)).filter((t) => t >= start && t <= end));
+    return Array.from({ length: buckets }, (_, b) => {
+      const from = start + b * bucketMs;
+      const to = from + bucketMs;
+      const inBucket = points.filter((p) => p.atMs >= from && p.atMs < to && p.storiesIn !== null);
+      const storiesIn = inBucket.length >= 2 ? Math.max(0, (inBucket.at(-1)!.storiesIn ?? 0) - (inBucket[0].storiesIn ?? 0)) : 0;
+      let feedPolls = 0;
+      for (const t of polls) if (t >= from && t < to) feedPolls++;
+      return { at: ist(from), storiesIn, errors: errors[b] ?? 0, feedPolls };
+    });
+  }
+
   const date = istDate(m.atMs);
   const start = dayStartMs(date);
   const end = m.atMs;
@@ -67,13 +86,20 @@ export function telemetry(m: Moment): TelemetryPoint[] {
     idx.forEach((i, k) => (stories[i] = k === 0 ? (hourly?.[h]?.storiesIn ?? 0) : 0));
   }
 
-  return Array.from({ length: buckets }, (_, b) => {
+  const all = Array.from({ length: buckets }, (_, b) => {
     const from = start + b * BUCKET_MS;
     const to = from + BUCKET_MS;
     let feedPolls = 0;
     for (const t of polls) if (t >= from && t < to) feedPolls++;
     return { at: ist(from), storiesIn: stories[b] ?? 0, errors: errors[b] ?? 0, feedPolls };
   });
+
+  if (range === "1h") {
+    const cutoff = m.atMs - 3_600_000;
+    const recent = all.filter((p) => Date.parse(p.at) + BUCKET_MS > cutoff);
+    return recent.length ? recent : all.slice(-6);
+  }
+  return all;
 }
 
 export function streaks(m: Moment, systems: System[]): UptimeStreak[] {

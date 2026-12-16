@@ -26,6 +26,7 @@ import type {
   NotificationList,
   NotificationPatch,
   Overview,
+  OverviewRange,
   Profile,
   CodeChange,
   Gauge,
@@ -99,8 +100,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 const json = (method: string, body: unknown, signal?: AbortSignal): RequestInit => ({ method, body: JSON.stringify(body), signal });
 
-/** The board now, or as it stood at `at` (replay). */
-export const getOverview = (signal?: AbortSignal, at?: string) => request<Overview>(withQuery("/api/overview", { at }), { signal });
+/** The board now, or as it stood at `at` (replay), with optional time range. */
+export const getOverview = (signal?: AbortSignal, at?: string, range?: OverviewRange) =>
+  request<Overview>(withQuery("/api/overview", { at, range }), { signal });
 
 export const getChanges = (signal?: AbortSignal) => request<CodeChange[]>("/api/changes", { signal });
 
