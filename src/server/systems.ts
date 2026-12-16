@@ -4,13 +4,13 @@
 import type { Alert, Health, Metric, OverviewRange, QueueStat, System, SystemDetail, SystemId } from "@/types/control";
 import { allSystemInfo, systemInfo } from "./catalog";
 import { latestChangeForSystem } from "./changes";
-import { db } from "./db";
 import { notFound } from "./http";
 import { errorCounts, recentLogs } from "./logs";
 import { liveMoment, type Moment } from "./moment";
 import type { OpsSource } from "./ops/types";
 import { uptimePct } from "./probes/health";
 import { backendOf, processSystems } from "./probes/probes";
+import { storage } from "./storage";
 import { isSystemId } from "./validate";
 
 const RANK: Record<Health, number> = { ok: 0, unknown: 1, warn: 2, down: 3 };
@@ -25,9 +25,8 @@ const ago = (iso: string, now: number) => {
   return s < 120 ? `${s} s ago` : s < 7200 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
 };
 
-function lastErrorOf(id: SystemId, beforeMs: number): System["lastError"] {
-  const row = db().prepare("SELECT at, message FROM logs WHERE system = ? AND level = 'error' AND at_ms <= ? ORDER BY at_ms DESC, seq DESC LIMIT 1").get(id, beforeMs) as { at: string; message: string } | undefined;
-  return row ? { at: row.at, message: row.message } : null;
+function lastErrorOf(id: SystemId, beforeMs: number): Promise<System["lastError"]> {
+  return storage().logs.lastErrorOf(id, beforeMs);
 }
 
 const STAGE_METRICS: Partial<Record<SystemId, [OpsSource, string, string][]>> = {
@@ -85,7 +84,7 @@ function withAlerts(health: Health, id: SystemId, alerts: Alert[]): Health {
   return live && health !== "down" ? worst([health, "warn"]) : health;
 }
 
-export function buildSystem(id: SystemId, m: Moment, opts?: { errorCount?: number; rangeHours?: number }): System {
+export async function buildSystem(id: SystemId, m: Moment, opts?: { errorCount?: number; rangeHours?: number }): Promise<System> {
   const info = systemInfo(id);
   const sh = m.systems[id];
   const { metrics, queues, lastHeartbeat } = metricsFor(id, m);
@@ -93,6 +92,7 @@ export function buildSystem(id: SystemId, m: Moment, opts?: { errorCount?: numbe
   const errCount = opts?.errorCount ?? 0;
   const hours = opts?.rangeHours ?? 24;
   const commit = latestChangeForSystem(id, info.repoPath, m.atMs);
+  const [uptimePct24h, lastError] = await Promise.all([uptimePct(id, m.atMs - DAY, m.atMs), lastErrorOf(id, m.atMs)]);
   return {
     id,
     name: info.name,
@@ -101,29 +101,30 @@ export function buildSystem(id: SystemId, m: Moment, opts?: { errorCount?: numbe
     summary: sh.reason || (source ? (m.ops[source].problem ?? "No data") : "No data"),
     where: info.where,
     lastHeartbeat,
-    uptimePct24h: uptimePct(id, m.atMs - DAY, m.atMs),
+    uptimePct24h,
     metrics,
     ...(queues ? { queues } : {}),
-    lastError: lastErrorOf(id, m.atMs),
+    lastError,
     errorsInRange: errCount,
     errorRatePerHour: Math.round((errCount / Math.max(1, hours)) * 10) / 10,
     lastCommit: commit ? { summary: commit.summary, ref: commit.ref, at: commit.at, author: commit.author } : null,
   };
 }
 
-export function systemsFor(m: Moment, range: OverviewRange = "24h"): System[] {
+export async function systemsFor(m: Moment, range: OverviewRange = "24h"): Promise<System[]> {
   const rangeHours = range === "1h" ? 1 : range === "7d" ? 168 : 24;
   const fromMs = m.atMs - rangeHours * 3_600_000;
-  const errMap = new Map(errorCounts(fromMs, m.atMs).map((r) => [r.system, r.n]));
-  return allSystemInfo().map((s) => buildSystem(s.id, m, { errorCount: errMap.get(s.id) ?? 0, rangeHours }));
+  const errMap = new Map((await errorCounts(fromMs, m.atMs)).map((r) => [r.system, r.n]));
+  return Promise.all(allSystemInfo().map((s) => buildSystem(s.id, m, { errorCount: errMap.get(s.id) ?? 0, rangeHours })));
 }
 
-export function listSystems(): System[] {
-  return systemsFor(liveMoment());
+export async function listSystems(): Promise<System[]> {
+  return systemsFor(await liveMoment());
 }
 
-export function getSystemDetail(id: string): SystemDetail {
+export async function getSystemDetail(id: string): Promise<SystemDetail> {
   if (!isSystemId(id)) throw notFound(`There is no system called "${id}".`);
-  const m = liveMoment();
-  return { ...buildSystem(id, m), recentLogs: recentLogs(id, 50), openAlerts: m.alerts.filter((a) => a.state !== "resolved" && a.systems.includes(id)) };
+  const m = await liveMoment();
+  const [sys, recent] = await Promise.all([buildSystem(id, m), recentLogs(id, 50)]);
+  return { ...sys, recentLogs: recent, openAlerts: m.alerts.filter((a) => a.state !== "resolved" && a.systems.includes(id)) };
 }

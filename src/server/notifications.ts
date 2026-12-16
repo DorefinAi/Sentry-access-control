@@ -1,51 +1,28 @@
-// Notifications (the bell), stored in sentry.local.db so they survive a restart. They are written
+// Notifications (the bell), backed by StorageBackend (SQLite or Postgres). They are written
 // by real events only: alerts firing and clearing (detect/engine.ts, alerts.ts), incidents opening
 // and closing, and team or settings changes. Read state is per person.
 import type { Notification, NotificationKind, NotificationList, NotificationPatch } from "@/types/control";
-import { db, transaction } from "./db";
-import { cleanEvidence } from "./evidence";
 import { badRequest } from "./http";
-import { nowMs } from "./time";
+import { storage } from "./storage";
 import { isRecord } from "./validate";
 
 const KEEP = 5000; // newest kept; older ones are dropped
 const LIST_MAX = 500;
 
-type Stored = Omit<Notification, "read"> & { readBy: string[] };
-
-function readRow(data: string): Stored | null {
-  try {
-    return JSON.parse(data) as Stored;
-  } catch {
-    return null;
-  }
-}
-
-export function addNotification(n: Omit<Notification, "id" | "read">): string {
-  return transaction((d) => {
-    const seq = ((d.prepare("SELECT max(seq) AS s FROM notifications").get() as { s: number | null }).s ?? 0) + 1;
-    const id = `ntf-${String(seq).padStart(4, "0")}`;
-    const row: Stored = { ...n, id, evidence: cleanEvidence(n.evidence), readBy: [] };
-    d.prepare("INSERT INTO notifications (id, seq, at_ms, data) VALUES (?, ?, ?, ?)").run(id, seq, Date.parse(n.at) || nowMs(), JSON.stringify(row));
-    if (seq % 100 === 0) d.prepare("DELETE FROM notifications WHERE seq <= ?").run(seq - KEEP);
-    return id;
-  });
-}
-
-function all(): Stored[] {
-  const rows = db().prepare("SELECT data FROM notifications ORDER BY at_ms DESC, seq DESC LIMIT ?").all(LIST_MAX) as { data: string }[];
-  return rows.map((r) => readRow(r.data)).filter((n): n is Stored => n !== null);
+export function addNotification(n: Omit<Notification, "id" | "read">): Promise<string> {
+  return storage().notifications.addNotification(n);
 }
 
 // kinds: what this user chose to see in the bell (null = everything).
-export function listNotifications(user: string, kinds: NotificationKind[] | null = null): NotificationList {
-  const items = all()
+export async function listNotifications(user: string, kinds: NotificationKind[] | null = null): Promise<NotificationList> {
+  const rows = await storage().notifications.listNotifications(LIST_MAX);
+  const items = rows
     .filter((n) => !kinds || kinds.includes(n.kind))
     .map(({ readBy, ...rest }): Notification => ({ ...rest, read: readBy.includes(user) }));
   return { unread: items.filter((n) => !n.read).length, items };
 }
 
-export function parseNotificationPatch(body: unknown): NotificationPatch {
+export async function parseNotificationPatch(body: unknown): Promise<NotificationPatch> {
   if (!isRecord(body)) throw badRequest('Send {"ids": ["ntf-0001"]} or {"all": true}.');
   const patch: NotificationPatch = {};
   if (body.all !== undefined) {
@@ -57,7 +34,7 @@ export function parseNotificationPatch(body: unknown): NotificationPatch {
       throw badRequest("ids must be a list of notification ids (at most 500).");
     }
     const ids = body.ids as string[];
-    const known = new Set((db().prepare(`SELECT id FROM notifications WHERE id IN (${ids.map(() => "?").join(", ") || "''"})`).all(...ids) as { id: string }[]).map((r) => r.id));
+    const known = await storage().notifications.knownNotificationIds(ids);
     const bad = ids.filter((id) => !known.has(id));
     if (bad.length) throw badRequest(`Unknown notification: ${bad.slice(0, 5).join(", ")}.`);
     patch.ids = ids;
@@ -67,22 +44,7 @@ export function parseNotificationPatch(body: unknown): NotificationPatch {
 }
 
 // Marks read for this user only; teammates keep their own unread counts.
-export function markNotifications(patch: NotificationPatch, user: string, kinds: NotificationKind[] | null = null): NotificationList {
-  const ids = new Set(patch.ids ?? []);
-  transaction((d) => {
-    const rows = (
-      patch.all || !ids.size
-        ? d.prepare("SELECT id, data FROM notifications ORDER BY at_ms DESC LIMIT ?").all(KEEP)
-        : d.prepare(`SELECT id, data FROM notifications WHERE id IN (${[...ids].map(() => "?").join(", ")})`).all(...ids)
-    ) as { id: string; data: string }[];
-    const update = d.prepare("UPDATE notifications SET data = ? WHERE id = ?");
-    for (const r of rows) {
-      if (!patch.all && !ids.has(r.id)) continue;
-      const n = readRow(r.data);
-      if (!n || n.readBy.includes(user)) continue;
-      n.readBy.push(user);
-      update.run(JSON.stringify(n), r.id);
-    }
-  });
+export async function markNotifications(patch: NotificationPatch, user: string, kinds: NotificationKind[] | null = null): Promise<NotificationList> {
+  await storage().notifications.markNotificationsRead({ all: patch.all, ids: patch.ids, keepLimit: KEEP }, user);
   return listNotifications(user, kinds);
 }

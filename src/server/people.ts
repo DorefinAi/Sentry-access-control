@@ -62,8 +62,8 @@ export const peopleJson = (body: unknown) => Response.json(body, { headers: { "C
 
 // One line in Sentry's action log and the server log. Text is built only from values Sentry
 // checked (system, uuid, role key, booleans) or that the backend sent back, never from the browser.
-function note(owner: Session, text: string) {
-  recordAction({ at: liveNow(), user: owner.u, kind: "people", text });
+async function note(owner: Session, text: string) {
+  await recordAction({ at: liveNow(), user: owner.u, kind: "people", text });
   console.info(`[people] ${owner.u}: ${text}`);
 }
 
@@ -73,16 +73,16 @@ function note(owner: Session, text: string) {
  */
 async function logged<T>(owner: Session, system: PeopleSystem, id: string, what: string, call: () => Promise<T>, done: (r: T) => string): Promise<T> {
   const head = `${SYSTEM_LABEL[system]} ${id}`;
-  note(owner, `${head}: asked to ${what}`);
+  await note(owner, `${head}: asked to ${what}`);
   let result: T;
   try {
     result = await call();
   } catch (e) {
     const err = e instanceof NotConnected && e.reason === "error" ? outcomeUnknown(system) : e;
-    note(owner, `${head}: ${what} failed (${err instanceof HttpError ? err.code : "internal"})`);
+    await note(owner, `${head}: ${what} failed (${err instanceof HttpError ? err.code : "internal"})`);
     throw err;
   }
-  note(owner, `${head}: ${done(result)}`);
+  await note(owner, `${head}: ${done(result)}`);
   return result;
 }
 

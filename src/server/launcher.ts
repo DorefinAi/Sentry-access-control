@@ -6,9 +6,9 @@ import { FRONTEND_URLS } from "./catalog";
 import { liveMoment } from "./moment";
 import { systemsFor } from "./systems";
 
-export function listLauncher(): LauncherApp[] {
-  const m = liveMoment();
-  const systems = systemsFor(m);
+export async function listLauncher(): Promise<LauncherApp[]> {
+  const m = await liveMoment();
+  const systems = await systemsFor(m);
   const health = (id: string) => systems.find((s) => s.id === id)?.health ?? "unknown";
   const sam = m.ops.samvadia.summary;
   const soc = m.ops.socia.summary;

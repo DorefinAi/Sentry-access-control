@@ -43,7 +43,8 @@ function stuckFixes(m: Moment): Omit<Fix, "rank">[] {
     }));
 }
 
-export function listFixes(m: Moment = liveMoment()): Fix[] {
+export async function listFixes(moment?: Moment): Promise<Fix[]> {
+  const m = moment ?? (await liveMoment());
   const fromAlerts = m.alerts
     .filter((a) => a.state !== "resolved")
     .sort((a, b) => SEV[a.severity] - SEV[b.severity] || Number(a.state === "acked") - Number(b.state === "acked") || Date.parse(a.firedAt) - Date.parse(b.firedAt))

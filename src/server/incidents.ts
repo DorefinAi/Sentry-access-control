@@ -1,13 +1,13 @@
-// Incidents, stored in sentry.local.db. People open them by hand; the detection engine opens one
-// automatically (openedBy "auto") when a critical alert stays open, and moves it to monitoring
-// once all its alerts are resolved (detect/engine.ts). Every change is written at once.
+// Incidents, backed by StorageBackend (SQLite or Postgres). People open them by hand; the
+// detection engine opens one automatically (openedBy "auto") when a critical alert stays open,
+// and moves it to monitoring once all its alerts are resolved (detect/engine.ts).
 import type { Evidence, Incident, IncidentCreate, IncidentEvent, IncidentPatch, IncidentStatus, IncidentSummary } from "@/types/control";
 import { withDraft } from "./ai/summary";
 import { activeAlertRecords, alertRecords, getAlertRecord, saveAlert } from "./alerts";
 import { systemName } from "./catalog";
-import { db, transaction } from "./db";
 import { badRequest, conflict, notFound } from "./http";
 import { addNotification } from "./notifications";
+import { storage } from "./storage";
 import { recordAction } from "./store";
 import { hhmm, ms, nowIso } from "./time";
 import { isRecord, oneOf, SEVERITIES, singleLine, systemList, text } from "./validate";
@@ -30,55 +30,37 @@ export function toSummary(i: IncidentRecord): IncidentSummary {
   };
 }
 
-function parse(data: string): IncidentRecord | null {
-  try {
-    return JSON.parse(data) as IncidentRecord;
-  } catch {
-    return null;
-  }
-}
-
 /** Incidents, newest first: every one (capped), or only those not resolved yet. */
-export function incidentRecords({ unresolved = false, limit = 500 }: { unresolved?: boolean; limit?: number } = {}): IncidentRecord[] {
-  const sql = `SELECT data FROM incidents ${unresolved ? "WHERE status != 'resolved'" : ""} ORDER BY opened_ms DESC, seq DESC LIMIT ?`;
-  return (db().prepare(sql).all(limit) as { data: string }[]).map((r) => parse(r.data)).filter((i): i is IncidentRecord => i !== null);
+export function incidentRecords(opts: { unresolved?: boolean; limit?: number } = {}): Promise<IncidentRecord[]> {
+  return storage().incidents.listIncidentRecords(opts);
 }
 
 /** Drops resolved incidents opened more than `days` ago. */
-export function pruneIncidents(now: number, days = 180): number {
-  return Number(db().prepare("DELETE FROM incidents WHERE status = 'resolved' AND opened_ms < ?").run(now - days * 86_400_000).changes);
+export function pruneIncidents(now: number, days = 180): Promise<number> {
+  return storage().incidents.pruneIncidents(now - days * 86_400_000);
 }
 
-export function saveIncident(i: IncidentRecord): void {
-  db().prepare("UPDATE incidents SET status = ?, data = ? WHERE id = ?").run(i.status, JSON.stringify(i), i.id);
+export function saveIncident(i: IncidentRecord): Promise<void> {
+  return storage().incidents.saveIncidentRecord(i);
 }
 
 /** Stores a new incident with the next id (INC-0001, ...). */
-export function insertIncident(i: Omit<IncidentRecord, "id">): IncidentRecord {
-  return transaction((d) => {
-    const seq = ((d.prepare("SELECT max(seq) AS s FROM incidents").get() as { s: number | null }).s ?? 0) + 1;
-    const rec = { ...i, id: `INC-${String(seq).padStart(4, "0")}` } as IncidentRecord;
-    d.prepare("INSERT INTO incidents (id, seq, status, opened_ms, data) VALUES (?, ?, ?, ?, ?)").run(rec.id, seq, rec.status, ms(rec.openedAt), JSON.stringify(rec));
-    return rec;
-  });
+export function insertIncident(i: Omit<IncidentRecord, "id">): Promise<IncidentRecord> {
+  return storage().incidents.insertIncidentRecord(i);
 }
 
 /** Adds one line to an incident's timeline (no-op when the incident is gone). */
-export function appendIncidentEvent(id: string, event: IncidentEvent): void {
-  const row = db().prepare("SELECT data FROM incidents WHERE id = ?").get(id) as { data: string } | undefined;
-  const i = row ? parse(row.data) : null;
-  if (!i) return;
-  i.timeline.push(event);
-  saveIncident(i);
+export function appendIncidentEvent(id: string, event: IncidentEvent): Promise<void> {
+  return storage().incidents.appendIncidentEvent(id, event);
 }
 
-export function listIncidents(): IncidentSummary[] {
-  return incidentRecords().map(toSummary);
+export async function listIncidents(): Promise<IncidentSummary[]> {
+  return (await incidentRecords()).map(toSummary);
 }
 
 /** The incidents as they stood at moment t (replay): opened by then, timeline cut at t. */
-export function incidentsAt(t: number): IncidentRecord[] {
-  return incidentRecords()
+export async function incidentsAt(t: number): Promise<IncidentRecord[]> {
+  return (await incidentRecords())
     .filter((i) => ms(i.openedAt) <= t)
     .map((i) => {
       const timeline = i.timeline.filter((e) => ms(e.at) <= t);
@@ -95,22 +77,21 @@ export function incidentsAt(t: number): IncidentRecord[] {
     });
 }
 
-function record(id: string): IncidentRecord {
-  const row = db().prepare("SELECT data FROM incidents WHERE id = ?").get(id.toUpperCase()) as { data: string } | undefined;
-  const found = row ? parse(row.data) : null;
+async function record(id: string): Promise<IncidentRecord> {
+  const found = await storage().incidents.getIncidentRecord(id);
   if (!found) throw notFound(`There is no incident ${id}.`);
   return found;
 }
 
-export function getIncidentRecord(id: string): IncidentRecord {
+export function getIncidentRecord(id: string): Promise<IncidentRecord> {
   return record(id);
 }
 
-export function getIncident(id: string): Incident {
-  return withDraft(record(id), nowIso());
+export async function getIncident(id: string): Promise<Incident> {
+  return withDraft(await record(id), nowIso());
 }
 
-export function parseIncidentCreate(body: unknown): IncidentCreate {
+export async function parseIncidentCreate(body: unknown): Promise<IncidentCreate> {
   if (!isRecord(body)) throw badRequest('Send a JSON object like {"title": "...", "severity": "warning", "systems": ["ftp"]}.');
   const title = singleLine(body.title, "title", 200, { required: true })!;
   const severity = oneOf(body.severity, SEVERITIES, "severity");
@@ -121,7 +102,7 @@ export function parseIncidentCreate(body: unknown): IncidentCreate {
     if (!Array.isArray(body.alertIds) || body.alertIds.some((a) => typeof a !== "string")) {
       throw badRequest("alertIds must be a list of alert ids.");
     }
-    const all = alertRecords();
+    const all = await alertRecords();
     const known = new Set(all.map((a) => a.id));
     const bad = (body.alertIds as string[]).filter((a) => !known.has(a));
     if (bad.length) throw badRequest(`Unknown alert: ${bad.join(", ")}.`);
@@ -135,10 +116,10 @@ export function parseIncidentCreate(body: unknown): IncidentCreate {
 }
 
 /** Links an alert to an incident (the alert is saved; the caller saves the incident). */
-export function linkAlert(incident: IncidentRecord, alertId: string, at: string): void {
-  const alert = getAlertRecord(alertId);
+export async function linkAlert(incident: IncidentRecord, alertId: string, at: string): Promise<void> {
+  const alert = await getAlertRecord(alertId);
   alert.incidentId = incident.id;
-  saveAlert(alert);
+  await saveAlert(alert);
   if (!incident.alertIds.includes(alert.id)) incident.alertIds.push(alert.id);
   for (const s of alert.systems) if (!incident.systems.includes(s)) incident.systems.push(s);
   incident.timeline.push({ at, kind: "alert", text: `Linked alert: ${alert.title}`, evidence: [{ kind: "alert", id: alert.id, label: alert.id }] });
@@ -148,9 +129,9 @@ export function linkAlert(incident: IncidentRecord, alertId: string, at: string)
   incident.impact.storiesDelayed = incident.affectedSlugs.length;
 }
 
-export function createIncident(input: IncidentCreate, by: string): Incident {
+export async function createIncident(input: IncidentCreate, by: string): Promise<Incident> {
   const now = nowIso();
-  const incident = insertIncident({
+  const incident = await insertIncident({
     title: input.title,
     severity: input.severity,
     status: "open",
@@ -166,11 +147,11 @@ export function createIncident(input: IncidentCreate, by: string): Incident {
     followUps: [],
     alertIds: [],
   });
-  for (const alertId of input.alertIds ?? []) linkAlert(incident, alertId, now);
-  saveIncident(incident);
+  for (const alertId of input.alertIds ?? []) await linkAlert(incident, alertId, now);
+  await saveIncident(incident);
   const ev: Evidence[] = [{ kind: "incident", id: incident.id, label: incident.id }];
-  recordAction({ at: now, user: by, kind: "incident_opened", text: `Opened ${incident.id}: ${incident.title}`, evidence: ev });
-  addNotification({ at: now, kind: "incident_opened", severity: incident.severity, title: `${incident.id} opened: ${incident.title}`, body: `Opened by ${by}`, evidence: ev });
+  await recordAction({ at: now, user: by, kind: "incident_opened", text: `Opened ${incident.id}: ${incident.title}`, evidence: ev });
+  await addNotification({ at: now, kind: "incident_opened", severity: incident.severity, title: `${incident.id} opened: ${incident.title}`, body: `Opened by ${by}`, evidence: ev });
   return withDraft(incident, now);
 }
 
@@ -194,15 +175,15 @@ export function parseIncidentPatch(body: unknown): IncidentPatch {
   return patch;
 }
 
-export function patchIncident(id: string, patch: IncidentPatch, by: string): Incident {
-  const i = record(id);
+export async function patchIncident(id: string, patch: IncidentPatch, by: string): Promise<Incident> {
+  const i = await record(id);
   const now = nowIso();
   if (patch.status && patch.status !== i.status) {
     i.timeline.push({ at: now, kind: "status", text: `Status changed from ${i.status} to ${patch.status} by ${by}` });
     if (patch.status === "resolved") {
       const ev: Evidence[] = [{ kind: "incident", id: i.id, label: i.id }];
-      recordAction({ at: now, user: by, kind: "incident_resolved", text: `Resolved ${i.id}: ${i.title}`, evidence: ev });
-      addNotification({ at: now, kind: "incident_resolved", severity: "info", title: `${i.id} resolved`, body: [`By ${by}.`, patch.fix ?? i.fix].filter(Boolean).join(" "), evidence: ev });
+      await recordAction({ at: now, user: by, kind: "incident_resolved", text: `Resolved ${i.id}: ${i.title}`, evidence: ev });
+      await addNotification({ at: now, kind: "incident_resolved", severity: "info", title: `${i.id} resolved`, body: [`By ${by}.`, patch.fix ?? i.fix].filter(Boolean).join(" "), evidence: ev });
     }
     i.status = patch.status;
     i.resolvedAt = patch.status === "resolved" ? now : null;
@@ -212,15 +193,15 @@ export function patchIncident(id: string, patch: IncidentPatch, by: string): Inc
   if (patch.followUps) i.followUps = patch.followUps;
   if (patch.note) {
     i.timeline.push({ at: now, kind: "note", text: `${by}: ${patch.note}` });
-    recordAction({ at: now, user: by, kind: "incident_note", text: `Note on ${i.id}: ${patch.note}`, evidence: [{ kind: "incident", id: i.id, label: i.id }] });
+    await recordAction({ at: now, user: by, kind: "incident_note", text: `Note on ${i.id}: ${patch.note}`, evidence: [{ kind: "incident", id: i.id, label: i.id }] });
   }
-  saveIncident(i);
+  await saveIncident(i);
   return withDraft(i, now);
 }
 
 /** Unresolved alerts linked to an incident. */
-export function openAlertsOf(i: IncidentRecord) {
-  return activeAlertRecords().filter((a) => a.incidentId === i.id);
+export async function openAlertsOf(i: IncidentRecord) {
+  return (await activeAlertRecords()).filter((a) => a.incidentId === i.id);
 }
 
 // Text from people (titles, notes, causes) must not turn into headings, links or raw HTML in the report.
@@ -242,8 +223,8 @@ function block(s: string): string {
 }
 
 // A clean report someone can paste into an email or the wiki.
-export function incidentMarkdown(id: string): { filename: string; body: string } {
-  const i = getIncident(id);
+export async function incidentMarkdown(id: string): Promise<{ filename: string; body: string }> {
+  const i = await getIncident(id);
   const name = (sys: string) => systemName(sys);
   const lines = [
     `# ${i.id}: ${inline(i.title)}`,

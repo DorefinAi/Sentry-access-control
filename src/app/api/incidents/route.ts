@@ -7,14 +7,14 @@ export const dynamic = "force-dynamic";
 export function GET(req: Request) {
   return handle(req, async () => {
     await requireSession(req);
-    return Response.json(listIncidents());
+    return Response.json(await listIncidents());
   });
 }
 
 export function POST(req: Request) {
   return handle(req, async () => {
     const session = await requireRole(req, "operator");
-    const input = parseIncidentCreate(await readJson(req));
-    return Response.json(createIncident(input, session.u), { status: 201 });
+    const input = await parseIncidentCreate(await readJson(req));
+    return Response.json(await createIncident(input, session.u), { status: 201 });
   });
 }

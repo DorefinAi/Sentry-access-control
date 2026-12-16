@@ -41,11 +41,11 @@ export interface DetectContext {
   systems: Record<SystemId, SystemHealth>;
   ops: Record<OpsSource, { configured: boolean; summary: OpsSummary | null; problem: string | null }>;
   /** Error lines per system with at_ms in [fromMs, toMs). */
-  errorCounts: (fromMs: number, toMs: number) => ErrorCount[];
+  errorCounts: (fromMs: number, toMs: number) => ErrorCount[] | Promise<ErrorCount[]>;
   /** Error messages seen at least `min` times in [fromMs, toMs), per system. */
-  repeatedErrors: (fromMs: number, toMs: number, min: number) => RepeatedError[];
+  repeatedErrors: (fromMs: number, toMs: number, min: number) => RepeatedError[] | Promise<RepeatedError[]>;
   /** Samvadia's stories-in count for the day as it stood at moment t, from stored snapshots (null = no snapshot then). */
-  storiesInAt: (t: number) => number | null;
+  storiesInAt: (t: number) => number | null | Promise<number | null>;
   /** Backends whose log pull is behind (last good pull older than ~2 sync intervals): their error counts are not trusted. */
   logsStale?: Set<OpsSource>;
   /** Set in web mode when the office collector has been silent past INGEST_STALE_SECONDS. */
@@ -57,7 +57,7 @@ export interface DetectContext {
  * with, a check never reported), it calls blind(): for one target, or with no target for the whole
  * rule. Alerts it cannot judge keep their state; they are not auto-resolved.
  */
-export type Rule = (ctx: DetectContext, blind?: (target?: string) => void) => Finding[];
+export type Rule = (ctx: DetectContext, blind?: (target?: string) => void) => Finding[] | Promise<Finding[]>;
 const noop = () => undefined;
 
 const MIN = 60_000;
@@ -149,10 +149,10 @@ export const heartbeatStale: Rule = (ctx) =>
 
 // ─── 3. Error spike ─────────────────────────────────────────────────────────
 
-export const errorSpike: Rule = (ctx) => {
+export const errorSpike: Rule = async (ctx) => {
   const w = ctx.levels.errorSpikeWindowMin * MIN;
-  const recent = ctx.errorCounts(ctx.now - w, ctx.now);
-  const day = ctx.errorCounts(ctx.now - 24 * 60 * MIN - w, ctx.now - w);
+  const recent = await ctx.errorCounts(ctx.now - w, ctx.now);
+  const day = await ctx.errorCounts(ctx.now - 24 * 60 * MIN - w, ctx.now - w);
   const out: Finding[] = [];
   for (const r of recent) {
     const normal = ((day.find((d) => d.system === r.system)?.n ?? 0) * w) / (24 * 60 * MIN);
@@ -184,8 +184,8 @@ export function messageKey(message: string): string {
   return (h >>> 0).toString(36);
 }
 
-export const errorRepeat: Rule = (ctx) =>
-  ctx.repeatedErrors(ctx.now - ctx.levels.errorRepeatWindowMin * MIN, ctx.now, ctx.levels.errorRepeatCount).map((r) => {
+export const errorRepeat: Rule = async (ctx) =>
+  (await ctx.repeatedErrors(ctx.now - ctx.levels.errorRepeatWindowMin * MIN, ctx.now, ctx.levels.errorRepeatCount)).map((r) => {
     const id = r.system as SystemId;
     const short = r.message.length > 90 ? `${r.message.slice(0, 87)}...` : r.message;
     return {
@@ -233,12 +233,12 @@ export const checkFailing: Rule = (ctx) =>
 
 // ─── 6. No intake during working hours ──────────────────────────────────────
 
-export const noIntake: Rule = (ctx, blind = noop) => {
+export const noIntake: Rule = async (ctx, blind = noop) => {
   const { noIntakeMinutes, workStartHour, workEndHour } = ctx.levels;
   const hour = istHour(ctx.now);
   const since = ctx.now - noIntakeMinutes * MIN;
   const nowCount = ctx.ops.samvadia.summary?.flow.storiesIn ?? null;
-  const then = ctx.storiesInAt(since);
+  const then = await ctx.storiesInAt(since);
   // Outside working hours, a window reaching back before their start, or nothing to compare: no judgement
   if (hour < workStartHour || hour >= workEndHour || istDate(since) !== istDate(ctx.now) || istHour(since) < workStartHour || nowCount === null || then === null) {
     blind();
@@ -457,7 +457,7 @@ export function isBlind(blind: Blind, ruleId: string, target: string): boolean {
 }
 
 /** Every rule over one context, and what it could not see. A rule that throws is reported, marked blind and skipped. */
-export function evaluate(ctx: DetectContext): { findings: Finding[]; blind: Blind } {
+export async function evaluate(ctx: DetectContext): Promise<{ findings: Finding[]; blind: Blind }> {
   const findings: Finding[] = [];
   const blind: Blind = { rules: new Set(), sources: new Set(), logSources: new Set(ctx.logsStale ?? []), keys: new Set() };
   for (const src of ["samvadia", "socia"] as OpsSource[]) if (!ctx.ops[src].summary) blind.sources.add(src);
@@ -470,7 +470,7 @@ export function evaluate(ctx: DetectContext): { findings: Finding[]; blind: Blin
   if (ctx.probes.some((p) => p.target === "backups" && p.health === "unknown")) blind.rules.add("backup-old");
   for (const [id, rule] of Object.entries(RULES)) {
     try {
-      findings.push(...rule(ctx, (target) => (target === undefined ? blind.rules.add(id) : blind.keys!.add(`${id}:${target}`))));
+      findings.push(...(await rule(ctx, (target) => (target === undefined ? blind.rules.add(id) : blind.keys!.add(`${id}:${target}`)))));
     } catch (e) {
       blind.rules.add(id);
       console.error(`[detect] rule ${id} failed: ${(e as Error).message}`);

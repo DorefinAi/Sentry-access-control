@@ -1,12 +1,11 @@
-// Alerts, stored in sentry.local.db. The detection engine (detect/engine.ts) opens, refreshes and
-// auto-resolves them; people ack, resolve, reopen and add notes here. Every change is written to
-// the database at once, so a restart keeps the full history.
+// Alerts, backed by StorageBackend (SQLite or Postgres). The detection engine (detect/engine.ts)
+// opens, refreshes and auto-resolves them; people ack, resolve, reopen and add notes here.
 import type { Alert, AlertPatch, AlertState } from "@/types/control";
-import { db, transaction } from "./db";
 import { cleanEvidence } from "./evidence";
 import { badRequest, conflict, notFound } from "./http";
 import { appendIncidentEvent } from "./incidents";
 import { addNotification } from "./notifications";
+import { storage } from "./storage";
 import { recordAction } from "./store";
 import { ist, ms, nowIso } from "./time";
 import { isRecord, oneOf, text } from "./validate";
@@ -30,56 +29,40 @@ export function toAlert(r: AlertRecord): Alert {
   return { ...alert, evidence: cleanEvidence(alert.evidence) };
 }
 
-function parse(data: string): AlertRecord | null {
-  try {
-    return JSON.parse(data) as AlertRecord;
-  } catch {
-    return null;
-  }
-}
-
-function rows(sql: string, ...params: unknown[]): AlertRecord[] {
-  return (db().prepare(sql).all(...params) as { data: string }[]).map((r) => parse(r.data)).filter((a): a is AlertRecord => a !== null);
-}
-
 /** Every stored alert, newest first (capped). */
-export function alertRecords(): AlertRecord[] {
-  return rows("SELECT data FROM alerts ORDER BY fired_ms DESC, seq DESC LIMIT ?", LIST_MAX);
+export function alertRecords(): Promise<AlertRecord[]> {
+  return storage().alerts.listAlertRecords(LIST_MAX);
 }
 
 /** Alerts not resolved yet (open or acked). */
-export function activeAlertRecords(): AlertRecord[] {
-  return rows("SELECT data FROM alerts WHERE state != 'resolved' ORDER BY fired_ms DESC");
+export function activeAlertRecords(): Promise<AlertRecord[]> {
+  return storage().alerts.activeAlertRecords();
 }
 
 /** Resolved by a person while the condition still held (see AlertRecord.hold). */
-export function heldAlertRecords(): AlertRecord[] {
-  return rows("SELECT data FROM alerts WHERE state = 'resolved' AND hold = 1");
+export function heldAlertRecords(): Promise<AlertRecord[]> {
+  return storage().alerts.heldAlertRecords();
 }
 
-export function saveAlert(a: AlertRecord): void {
-  db().prepare("UPDATE alerts SET state = ?, hold = ?, data = ? WHERE id = ?").run(a.state, a.hold ? 1 : 0, JSON.stringify(a), a.id);
+export function saveAlert(a: AlertRecord): Promise<void> {
+  return storage().alerts.saveAlertRecord(a);
 }
 
 /** Stores a new alert and returns it with its id (ALR-0001, ...). */
-export function insertAlert(a: Omit<AlertRecord, "id">): AlertRecord {
-  return transaction((d) => {
-    const seq = ((d.prepare("SELECT max(seq) AS s FROM alerts").get() as { s: number | null }).s ?? 0) + 1;
-    const rec: AlertRecord = { ...a, id: `ALR-${String(seq).padStart(4, "0")}` } as AlertRecord;
-    d.prepare("INSERT INTO alerts (id, seq, dedupe_key, state, fired_ms, hold, data) VALUES (?, ?, ?, ?, ?, ?, ?)").run(rec.id, seq, rec.dedupeKey, rec.state, ms(rec.firedAt), rec.hold ? 1 : 0, JSON.stringify(rec));
-    return rec;
-  });
+export function insertAlert(a: Omit<AlertRecord, "id">): Promise<AlertRecord> {
+  return storage().alerts.insertAlertRecord(a);
 }
 
-export function listAlerts(state?: AlertState): Alert[] {
-  return alertRecords()
+export async function listAlerts(state?: AlertState): Promise<Alert[]> {
+  return (await alertRecords())
     .filter((a) => !state || a.state === state)
     .map(toAlert);
 }
 
 /** The alerts as they stood at moment t (for replay): fired by then, with the state they had then. */
-export function alertsAt(t: number): Alert[] {
-  return rows("SELECT data FROM alerts WHERE fired_ms <= ? ORDER BY fired_ms DESC LIMIT ?", t, LIST_MAX).map((a) => {
+export async function alertsAt(t: number): Promise<Alert[]> {
+  const rows = await storage().alerts.alertsFiredUpTo(t, LIST_MAX);
+  return rows.map((a) => {
     const resolved = !!a.resolvedAt && ms(a.resolvedAt) <= t;
     const acked = !!a.ackedAt && ms(a.ackedAt) <= t;
     return toAlert({
@@ -99,19 +82,18 @@ export function parseAlertState(value: string | null): AlertState | undefined {
   return oneOf(value, STATES, "state");
 }
 
-function record(id: string): AlertRecord {
-  const row = db().prepare("SELECT data FROM alerts WHERE id = ?").get(id.toUpperCase()) as { data: string } | undefined;
-  const a = row ? parse(row.data) : null;
+async function record(id: string): Promise<AlertRecord> {
+  const a = await storage().alerts.getAlertRecord(id);
   if (!a) throw notFound(`There is no alert ${id}.`);
   return a;
 }
 
-export function getAlertRecord(id: string): AlertRecord {
+export function getAlertRecord(id: string): Promise<AlertRecord> {
   return record(id);
 }
 
-export function getAlert(id: string): Alert {
-  return toAlert(record(id));
+export async function getAlert(id: string): Promise<Alert> {
+  return toAlert(await record(id));
 }
 
 export function parseAlertPatch(body: unknown): AlertPatch {
@@ -124,8 +106,8 @@ export function parseAlertPatch(body: unknown): AlertPatch {
 // Ack and resolve stamp times. If the alert belongs to an incident, the incident timeline
 // gets a line too, but the incident's own status never changes here (the engine moves it).
 // `by` is the signed-in username; it names who did it in notes, timelines and notifications.
-export function patchAlert(id: string, patch: AlertPatch, by: string): Alert {
-  const alert = record(id);
+export async function patchAlert(id: string, patch: AlertPatch, by: string): Promise<Alert> {
+  const alert = await record(id);
   const now = nowIso();
   let event: string | null = null;
   const before = alert.state;
@@ -152,7 +134,7 @@ export function patchAlert(id: string, patch: AlertPatch, by: string): Alert {
       break;
     case "reopen":
       if (alert.state !== "open") {
-        const clash = activeAlertRecords().find((a) => a.dedupeKey === alert.dedupeKey && a.id !== alert.id);
+        const clash = (await activeAlertRecords()).find((a) => a.dedupeKey === alert.dedupeKey && a.id !== alert.id);
         if (clash) throw conflict(`${clash.id} is already open for the same thing. Work on that one instead.`);
         alert.state = "open";
         alert.ackedAt = null;
@@ -171,23 +153,23 @@ export function patchAlert(id: string, patch: AlertPatch, by: string): Alert {
     alert.noteHistory = [...(alert.noteHistory ?? []), { at: now, text: patch.note, by }];
     event = event ? `${event}: ${patch.note}` : `Note on alert ${alert.id} by ${by}: ${patch.note}`;
   }
-  saveAlert(alert);
+  await saveAlert(alert);
 
   // Actions feed the profile; resolve and reopen also notify. Acks have no notification kind.
   if (alert.state !== before) {
     const kind = alert.state === "acked" ? "ack" : alert.state === "resolved" ? "resolve" : "reopen";
-    recordAction({ at: now, user: by, kind, text: `${kind === "ack" ? "Acked" : kind === "resolve" ? "Resolved" : "Reopened"} ${alert.id}: ${alert.title}`, evidence: ev });
+    await recordAction({ at: now, user: by, kind, text: `${kind === "ack" ? "Acked" : kind === "resolve" ? "Resolved" : "Reopened"} ${alert.id}: ${alert.title}`, evidence: ev });
     const body = [`By ${by}.`, patch.note].filter(Boolean).join(" ");
-    if (alert.state === "resolved") addNotification({ at: now, kind: "alert_resolved", severity: "info", title: `Resolved: ${alert.title}`, body, evidence: ev });
-    if (alert.state === "open") addNotification({ at: now, kind: "alert_fired", severity: alert.severity, title: `Reopened: ${alert.title}`, body, evidence: ev });
+    if (alert.state === "resolved") await addNotification({ at: now, kind: "alert_resolved", severity: "info", title: `Resolved: ${alert.title}`, body, evidence: ev });
+    if (alert.state === "open") await addNotification({ at: now, kind: "alert_fired", severity: alert.severity, title: `Reopened: ${alert.title}`, body, evidence: ev });
   }
-  if (patch.note) recordAction({ at: now, user: by, kind: "note", text: `Note on ${alert.id}: ${patch.note}`, evidence: ev });
+  if (patch.note) await recordAction({ at: now, user: by, kind: "note", text: `Note on ${alert.id}: ${patch.note}`, evidence: ev });
 
-  if (event && alert.incidentId) appendIncidentEvent(alert.incidentId, { at: now, kind: "alert", text: event, evidence: ev });
+  if (event && alert.incidentId) await appendIncidentEvent(alert.incidentId, { at: now, kind: "alert", text: event, evidence: ev });
   return toAlert(alert);
 }
 
 /** Drops resolved alerts that fired more than `days` ago (the history kept is 180 days by default). */
-export function pruneAlerts(now: number, days = 180): number {
-  return Number(db().prepare("DELETE FROM alerts WHERE state = 'resolved' AND hold = 0 AND fired_ms < ?").run(now - days * 86_400_000).changes);
+export function pruneAlerts(now: number, days = 180): Promise<number> {
+  return storage().alerts.pruneAlerts(now - days * 86_400_000);
 }

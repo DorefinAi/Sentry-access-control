@@ -74,16 +74,16 @@ process.env.SAMVADIA_API_URL = "http://127.0.0.1:8000";
 process.env.SAMVADIA_OWNER_KEY = "k".repeat(40);
 
 await test("a pull stores valid lines once, redacted, and moves the cursor", async () => {
-  assert.equal(sync.logsLive(), true);
+  assert.equal(await sync.logsLive(), true);
   assert.equal(await sync.pullSource("samvadia", fakeFetch), 3);
   assert.match(calls[0], /\/owner\/logs\?after=0&limit=1000$/);
   assert.equal(await sync.pullSource("samvadia", fakeFetch), 0, "a second pull adds nothing");
   assert.match(calls[1], /after=5/);
-  const err = logs.getLog("samvadia-2");
+  const err = await logs.getLog("samvadia-2");
   assert.equal(err.message, "ftp upload failed password=[redacted]");
   assert.deepEqual(err.fields, { tries: 3, token: "[redacted]" });
   assert.equal(err.itemId, "42");
-  const [status] = sync.sourceStatus();
+  const [status] = await sync.sourceStatus();
   assert.equal(status.dropped, 2);
   assert.equal(status.processes[0].process, "worker");
   assert.equal(status.lastError, null);
@@ -92,42 +92,42 @@ await test("a pull stores valid lines once, redacted, and moves the cursor", asy
 await test("a failing backend is recorded, not thrown away silently", async () => {
   const down = (async () => new Response("{}", { status: 500 })) as unknown as typeof fetch;
   await assert.rejects(sync.pullSource("samvadia", down));
-  assert.match(sync.sourceStatus()[0].lastError ?? "", /error \(500\)/);
+  assert.match((await sync.sourceStatus())[0].lastError ?? "", /error \(500\)/);
   await sync.pullSource("samvadia", fakeFetch);
-  assert.equal(sync.sourceStatus()[0].lastError, null, "cleared by the next good pull");
+  assert.equal((await sync.sourceStatus())[0].lastError, null, "cleared by the next good pull");
 });
 
 // ─── Reading ────────────────────────────────────────────────────────────────
 
 const q = (s: string) => logs.queryLogs(logs.parseLogQuery(new URLSearchParams(s)));
 
-await test("filters, newest first, and (at, id) paging", () => {
-  const all = q("");
+await test("filters, newest first, and (at, id) paging", async () => {
+  const all = await q("");
   assert.equal(all.live, true);
   assert.deepEqual(all.entries.map((e) => e.id), ["samvadia-5", "samvadia-2", "samvadia-1"]);
-  assert.equal(q("level=warn").total, 2, "warn and above");
-  assert.equal(q("system=samvadia-worker").total, 1);
-  assert.equal(q("slug=S1").total, 2);
-  assert.equal(q("q=FTP UPLOAD").total, 1);
-  assert.equal(q("q=50%").total, 0, "% is not a wildcard");
-  const p1 = q("limit=2");
+  assert.equal((await q("level=warn")).total, 2, "warn and above");
+  assert.equal((await q("system=samvadia-worker")).total, 1);
+  assert.equal((await q("slug=S1")).total, 2);
+  assert.equal((await q("q=FTP UPLOAD")).total, 1);
+  assert.equal((await q("q=50%")).total, 0, "% is not a wildcard");
+  const p1 = await q("limit=2");
   assert.equal(p1.entries.length, 2);
-  const p2 = q(`limit=2&cursor=${p1.nextCursor}`);
+  const p2 = await q(`limit=2&cursor=${p1.nextCursor}`);
   assert.deepEqual(p2.entries.map((e) => e.id), ["samvadia-1"]);
   assert.equal(p2.nextCursor, null);
 });
 
-await test("a range counts from the real clock for live logs", () => {
+await test("a range counts from the real clock for live logs", async () => {
   const start = logs.rangeStart("1h", Date.parse("2026-11-06T10:30:00+05:30"))!;
   assert.equal(new Date(start).toISOString(), "2026-11-06T04:00:00.000Z");
   assert.equal(new Date(logs.rangeStart("today", Date.parse("2026-11-06T01:00:00+05:30"))!).toISOString(), "2026-11-05T18:30:00.000Z");
-  assert.equal(q("range=all").total, 3);
-  assert.equal(q("range=15m").total, 0, "the test lines are older than 15 minutes");
+  assert.equal((await q("range=all")).total, 3);
+  assert.equal((await q("range=15m")).total, 0, "the test lines are older than 15 minutes");
 });
 
-await test("old lines are pruned after 30 days", () => {
-  assert.equal(sync.pruneLogs(Date.parse("2026-12-07T00:00:00Z")), 3);
-  assert.equal(q("").total, 0);
+await test("old lines are pruned after 30 days", async () => {
+  assert.equal(await sync.pruneLogs(Date.parse("2026-12-07T00:00:00Z")), 3);
+  assert.equal((await q("")).total, 0);
 });
 
 await test("request lines are hidden unless asked for, with a per-minute count", async () => {
@@ -139,37 +139,37 @@ await test("request lines are hidden unless asked for, with a per-minute count",
     for (let i = 0; i < 3; i++) ins.run(String(200 + i), base + i * 1000, new Date(base + i * 1000).toISOString(), "error", "render failed: text overflow");
     ins.run("300", base + 5000, new Date(base + 5000).toISOString(), "error", "db timeout");
   });
-  const hidden = q("range=1h");
+  const hidden = await q("range=1h");
   assert.equal(hidden.total, 4, "only the 4 error lines");
   assert.equal(hidden.noise?.hidden, 20);
   assert.ok((hidden.noise?.perMinute ?? 0) > 0);
-  const shown = q("range=1h&noise=1");
+  const shown = await q("range=1h&noise=1");
   assert.equal(shown.total, 24);
   assert.equal(shown.noise, undefined);
   assert.throws(() => q("noise=yes"), /noise/);
 });
 
-await test("repeated errors are grouped with count, first and last seen", () => {
-  const groups = q("range=1h").errorGroups!;
+await test("repeated errors are grouped with count, first and last seen", async () => {
+  const groups = (await q("range=1h")).errorGroups!;
   assert.equal(groups[0].message, "render failed: text overflow");
   assert.equal(groups[0].count, 3);
   assert.equal(groups[0].system, "socia-api");
   assert.equal(groups[0].firstId, "socia-200");
   assert.ok(Date.parse(groups[0].firstSeen) < Date.parse(groups[0].lastSeen));
   assert.equal(groups[1].count, 1);
-  assert.deepEqual(q("range=1h&level=warn&system=samvadia-api").errorGroups, []);
+  assert.deepEqual((await q("range=1h&level=warn&system=samvadia-api")).errorGroups, []);
 });
 
-await test("with no backend configured there is no demo data: only what was stored", () => {
+await test("with no backend configured there is no demo data: only what was stored", async () => {
   delete process.env.SAMVADIA_API_URL;
-  const page = q("range=all");
+  const page = await q("range=all");
   assert.equal(page.live, false);
   assert.equal(page.total, 4, "the stored lines, nothing made up");
 });
 
 await test("the action log and sign-in log survive a restart", async () => {
   const st = await load<typeof import("./store")>("./store.ts");
-  st.recordAction({ at: st.liveNow(), user: "ada", kind: "team", text: "Made otto an operator" });
+  await st.recordAction({ at: st.liveNow(), user: "ada", kind: "team", text: "Made otto an operator" });
   await st.saveAudit();
   (globalThis as { __sentryStore?: unknown }).__sentryStore = undefined; // what a restart does to memory
   const after = st.store().actionLog;

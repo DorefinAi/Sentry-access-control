@@ -72,13 +72,14 @@ function readRecentLogsSafe(dbMod) {
 }
 
 export async function buildSnapshot(now = Date.now()) {
-  const [probesMod, monitorMod, pullMod, logSyncMod, dbMod, timeMod] = await Promise.all([
+  const [probesMod, monitorMod, pullMod, logSyncMod, dbMod, timeMod, catalogMod] = await Promise.all([
     import("../src/server/probes/probes.ts"),
     import("../src/server/monitor.ts"),
     import("../src/server/ops/pull.ts"),
     import("../src/server/logSync.ts"),
     import("../src/server/db.ts"),
     import("../src/server/time.ts"),
+    import("../src/server/catalog.ts"),
   ]);
 
   const ts = now ?? timeMod.nowMs();
@@ -95,7 +96,7 @@ export async function buildSnapshot(now = Date.now()) {
     console.error(`[collector] syncAll failed: ${err instanceof Error ? err.message : err}`);
   }
 
-  const deps = probesMod.defaultProbeDeps(ts);
+  const deps = await probesMod.defaultProbeDeps(ts);
   let probes = [];
   try {
     probes = await probesMod.runProbes(deps);
@@ -103,7 +104,13 @@ export async function buildSnapshot(now = Date.now()) {
     console.error(`[collector] runProbes failed: ${err instanceof Error ? err.message : err}`);
   }
 
-  const systems = probesMod.composeSystems(probes, (id) => monitorMod.noDataReason(id, ts));
+  const noDataReasons = new Map();
+  await Promise.all(
+    catalogMod.SYSTEM_IDS.map(async (id) => {
+      noDataReasons.set(id, await monitorMod.noDataReason(id, ts));
+    }),
+  );
+  const systems = probesMod.composeSystems(probes, (id) => noDataReasons.get(id) ?? "Not measured yet");
   const logs = readRecentLogsSafe(dbMod);
   const collectorId = (process.env.SENTRY_COLLECTOR_ID?.trim() || os.hostname() || "office").slice(0, 64);
 

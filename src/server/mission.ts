@@ -1,11 +1,10 @@
 // The mission-control readouts, all from stored history: telemetry from ops snapshots and the logs
-// table, streaks and uptime from health samples, gauges from the moment's ops summaries. Each takes
-// the moment it describes, so the live board and a replay are built by the same code.
+// table, streaks and uptime from health samples, gauges from the moment's ops summaries.
 import type { Gauge, Health, OverviewRange, StackUptime, System, TelemetryPoint, UptimeStreak } from "@/types/control";
-import { db } from "./db";
 import { errorsPerBucket } from "./logs";
 import type { Moment } from "./moment";
 import { streakAt, uptimePct } from "./probes/health";
+import { storage } from "./storage";
 import { GAUGE_SPECS, thresholds, type GaugeId } from "./thresholds";
 import { dayStartMs, ist, istDate } from "./time";
 
@@ -21,27 +20,18 @@ interface SnapPoint {
   octopusOkAt: string | null;
 }
 
-/** Samvadia's snapshots of one day, reduced in SQL to the two numbers telemetry needs. */
-function samvadiaPoints(fromMs: number, toMs: number): SnapPoint[] {
-  const rows = db()
-    .prepare(
-      `SELECT at_ms, coalesce(until_ms, at_ms) AS until_ms,
-              json_extract(body, '$.flow.storiesIn') AS n,
-              (SELECT json_extract(value, '$.lastOkAt') FROM json_each(body, '$.checks') WHERE json_extract(value, '$.id') = 'octopus') AS oct
-         FROM ops_snapshots WHERE source = 'samvadia' AND ok = 1 AND coalesce(until_ms, at_ms) >= ? AND at_ms <= ? ORDER BY at_ms`,
-    )
-    .all(fromMs, toMs) as { at_ms: number; until_ms: number; n: number | null; oct: string | null }[];
-  return rows.map((r) => ({ atMs: r.at_ms, untilMs: r.until_ms, storiesIn: typeof r.n === "number" ? r.n : null, octopusOkAt: r.oct }));
+/** Samvadia's snapshots of one day, reduced to the two numbers telemetry needs. */
+function samvadiaPoints(fromMs: number, toMs: number): Promise<SnapPoint[]> {
+  return storage().ops.samvadiaPoints(fromMs, toMs);
 }
 
 /** Activity buckets for the selected range ("1h", "24h", or "7d") up to the moment. */
-export function telemetry(m: Moment, range: OverviewRange = "24h"): TelemetryPoint[] {
+export async function telemetry(m: Moment, range: OverviewRange = "24h"): Promise<TelemetryPoint[]> {
   if (range === "7d") {
     const bucketMs = 6 * 3_600_000; // 6-hour buckets across 7 days (28 points)
     const start = m.atMs - 7 * DAY;
     const end = m.atMs;
-    const points = samvadiaPoints(start, end);
-    const errors = errorsPerBucket(start, end + 1, bucketMs);
+    const [points, errors] = await Promise.all([samvadiaPoints(start, end), errorsPerBucket(start, end + 1, bucketMs)]);
     const buckets = Math.max(1, Math.ceil((end - start + 1) / bucketMs));
     const polls = new Set(points.map((p) => p.octopusOkAt).filter((x): x is string => !!x).map((x) => Date.parse(x)).filter((t) => t >= start && t <= end));
     return Array.from({ length: buckets }, (_, b) => {
@@ -58,7 +48,7 @@ export function telemetry(m: Moment, range: OverviewRange = "24h"): TelemetryPoi
   const date = istDate(m.atMs);
   const start = dayStartMs(date);
   const end = m.atMs;
-  const points = samvadiaPoints(start, end);
+  const [points, errors] = await Promise.all([samvadiaPoints(start, end), errorsPerBucket(start, end + 1, BUCKET_MS)]);
   const valueAt = (t: number): number | null => {
     if (t <= start) return 0;
     let best: SnapPoint | null = null;
@@ -69,7 +59,6 @@ export function telemetry(m: Moment, range: OverviewRange = "24h"): TelemetryPoi
     return best && t - best.untilMs <= NEAR_MS ? best.storiesIn : null;
   };
   const buckets = Math.max(1, Math.ceil((end - start + 1) / BUCKET_MS));
-  const errors = errorsPerBucket(start, end + 1, BUCKET_MS);
   const polls = new Set(points.map((p) => p.octopusOkAt).filter((x): x is string => !!x).map((x) => Date.parse(x)).filter((t) => t >= start && t <= end));
 
   const stories: (number | null)[] = [];
@@ -102,10 +91,10 @@ export function telemetry(m: Moment, range: OverviewRange = "24h"): TelemetryPoi
   return all;
 }
 
-export function streaks(m: Moment, systems: System[]): UptimeStreak[] {
-  return systems
-    .map((sys): UptimeStreak | null => {
-      const s = streakAt(sys.id, m.atMs);
+export async function streaks(m: Moment, systems: System[]): Promise<UptimeStreak[]> {
+  const items = await Promise.all(
+    systems.map(async (sys): Promise<UptimeStreak | null> => {
+      const s = await streakAt(sys.id, m.atMs);
       if (!s.known) return null; // never watched: no streak to show
       return {
         system: sys.id,
@@ -114,22 +103,26 @@ export function streaks(m: Moment, systems: System[]): UptimeStreak[] {
         upSince: s.upSince,
         streakSec: s.streakSec,
         longestStreakSec: s.longestStreakSec,
-        uptimePct7d: uptimePct(sys.id, m.atMs - 7 * DAY, m.atMs) ?? 0,
+        uptimePct7d: (await uptimePct(sys.id, m.atMs - 7 * DAY, m.atMs)) ?? 0,
         lastOutage: s.lastOutage,
       };
-    })
-    .filter((x): x is UptimeStreak => x !== null)
-    .sort((a, b) => b.streakSec - a.streakSec);
+    }),
+  );
+  return items.filter((x): x is UptimeStreak => x !== null).sort((a, b) => b.streakSec - a.streakSec);
 }
 
-export function stackUptime(m: Moment): StackUptime {
-  const s = streakAt("stack", m.atMs);
+export async function stackUptime(m: Moment): Promise<StackUptime> {
+  const [s, pct24h, pct7d] = await Promise.all([
+    streakAt("stack", m.atMs),
+    uptimePct("stack", m.atMs - DAY, m.atMs),
+    uptimePct("stack", m.atMs - 7 * DAY, m.atMs),
+  ]);
   return {
     upSince: s.upSince,
     streakSec: s.streakSec,
     longestStreakSec: s.longestStreakSec,
-    uptimePct24h: uptimePct("stack", m.atMs - DAY, m.atMs) ?? 0,
-    uptimePct7d: uptimePct("stack", m.atMs - 7 * DAY, m.atMs) ?? 0,
+    uptimePct24h: pct24h ?? 0,
+    uptimePct7d: pct7d ?? 0,
     lastOutage: s.lastOutage,
   };
 }
@@ -141,9 +134,16 @@ function level(value: number | null, warnAt: number, dangerAt: number, direction
 }
 
 // One dial from its spec and the team's current thresholds. A null value shows "–" and unknown.
-function dial(id: GaugeId, value: number | null, display: string, hint: string, live?: Gauge["live"]): Gauge {
+function dial(
+  id: GaugeId,
+  value: number | null,
+  display: string,
+  hint: string,
+  levels: Record<GaugeId, { warnAt: number; dangerAt: number }>,
+  live?: Gauge["live"],
+): Gauge {
   const spec = GAUGE_SPECS[id];
-  const { warnAt, dangerAt } = thresholds()[id];
+  const { warnAt, dangerAt } = levels[id];
   return {
     id,
     label: spec.label,
@@ -160,7 +160,7 @@ function dial(id: GaugeId, value: number | null, display: string, hint: string, 
   };
 }
 
-export function gauges(m: Moment, uptime: StackUptime): Gauge[] {
+export async function gauges(m: Moment, uptime: StackUptime): Promise<Gauge[]> {
   const sam = m.ops.samvadia.summary;
   const soc = m.ops.socia.summary;
   const anyOps = !!sam || !!soc;
@@ -168,25 +168,27 @@ export function gauges(m: Moment, uptime: StackUptime): Gauge[] {
   const stuck = anyOps ? (sam?.stuck.length ?? 0) + (soc?.stuck.length ?? 0) : null;
   const queues = [...(sam?.queues ?? []), ...(soc?.queues ?? [])];
   const pending = anyOps ? queues.reduce((n, q) => n + q.pending, 0) : null;
-  const upKnown = uptimePct("stack", m.atMs - DAY, m.atMs) !== null;
+  const [upPct, levels] = await Promise.all([uptimePct("stack", m.atMs - DAY, m.atMs), thresholds()]);
+  const upKnown = upPct !== null;
   const median = sam ? sam.flow.medianMinutesToFeed : null;
   const octopus = sam?.checks.find((c) => c.id === "octopus");
   const lag = octopus?.lastOkAt ? Math.max(0, Math.round((m.atMs - Date.parse(octopus.lastOkAt)) / 1000)) : null;
-  const { warnAt: lagWarn } = thresholds()["octopus-lag"];
+  const { warnAt: lagWarn } = levels["octopus-lag"];
   // On the live board the lag keeps counting up from the last poll until the next refresh
   const lagLive = !m.replay && octopus?.lastOkAt ? { since: octopus.lastOkAt, ratePerSec: 1, cap: GAUGE_SPECS["octopus-lag"].max } : undefined;
   const why = (src: string | null) => src ?? "No data";
 
   return [
-    dial("stuck", stuck, String(stuck), stuck === null ? why(m.ops.samvadia.problem ?? m.ops.socia.problem) : stuck ? `${stuck} ${stuck === 1 ? "story waits" : "stories wait"} past the stage limit` : "Nothing stuck"),
-    dial("queue", pending, String(pending), pending === null ? why(m.ops.samvadia.problem) : `${pending} ${pending === 1 ? "job" : "jobs"} pending in the job queues`),
+    dial("stuck", stuck, String(stuck), stuck === null ? why(m.ops.samvadia.problem ?? m.ops.socia.problem) : stuck ? `${stuck} ${stuck === 1 ? "story waits" : "stories wait"} past the stage limit` : "Nothing stuck", levels),
+    dial("queue", pending, String(pending), pending === null ? why(m.ops.samvadia.problem) : `${pending} ${pending === 1 ? "job" : "jobs"} pending in the job queues`, levels),
     dial(
       "uptime",
       upKnown ? uptime.uptimePct24h : null,
       `${uptime.uptimePct24h}%`,
       !upKnown ? "No health history yet" : uptime.lastOutage ? `Last outage: ${uptime.lastOutage.reason}` : "No outage in the last 24 h",
+      levels,
     ),
-    dial("to-feed", median, `${median} min`, sam ? `${sam.flow.inFeed} stories in the feed today` : why(m.ops.samvadia.problem)),
-    dial("octopus-lag", lag, `${lag} s`, lag === null ? (sam ? "Samvadia has not seen Octopus fetch the feed" : why(m.ops.samvadia.problem)) : lag >= lagWarn ? "Octopus is not fetching the feed" : "Octopus fetches the feed", lagLive),
+    dial("to-feed", median, `${median} min`, sam ? `${sam.flow.inFeed} stories in the feed today` : why(m.ops.samvadia.problem), levels),
+    dial("octopus-lag", lag, `${lag} s`, lag === null ? (sam ? "Samvadia has not seen Octopus fetch the feed" : why(m.ops.samvadia.problem)) : lag >= lagWarn ? "Octopus is not fetching the feed" : "Octopus fetches the feed", levels, lagLive),
   ];
 }

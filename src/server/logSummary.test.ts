@@ -46,34 +46,34 @@ transaction((d) => {
   }
 });
 
-await test("stats count every matching line, past 5000", () => {
-  const s = logs.logStats({});
+await test("stats count every matching line, past 5000", async () => {
+  const s = await logs.logStats({});
   assert.equal(s.total, N);
   assert.deepEqual(s.byLevel, { error: errors, warn: warns, info: N - errors - warns, debug: 0 });
   assert.deepEqual(s.bySystem, [["samvadia-api", N - worker], ["samvadia-worker", worker]]);
   assert.deepEqual(s.topError, { message: "ftp timeout", count: ftp, firstId: "samvadia-10" });
 });
 
-await test("filters apply to the counts and the top error", () => {
-  const late = logs.logStats({ fromMs: BASE + 3000 * 1000 }); // ids 3000..6000
+await test("filters apply to the counts and the top error", async () => {
+  const late = await logs.logStats({ fromMs: BASE + 3000 * 1000 }); // ids 3000..6000
   assert.equal(late.total, 3001);
   assert.equal(late.topError?.firstId, "samvadia-3010");
-  assert.equal(logs.logStats({ level: ["warn"] }).total, errors + warns, "warn and above");
-  assert.equal(logs.logStats({ q: "db locked" }).topError?.count, N / 30);
-  assert.equal(logs.logStats({ level: ["info"], system: ["samvadia-api"] }).total, N - worker);
-  assert.equal(logs.logStats({ q: "no such text" }).topError, null);
+  assert.equal((await logs.logStats({ level: ["warn"] })).total, errors + warns, "warn and above");
+  assert.equal((await logs.logStats({ q: "db locked" })).topError?.count, N / 30);
+  assert.equal((await logs.logStats({ level: ["info"], system: ["samvadia-api"] })).total, N - worker);
+  assert.equal((await logs.logStats({ q: "no such text" })).topError, null);
 });
 
-await test("the summary text uses the exact counts and links the oldest error", () => {
-  const summary = logsSummary(logs.logStats({}), "all filters", "2026-11-06T12:00:00+05:30");
+await test("the summary text uses the exact counts and links the oldest error", async () => {
+  const summary = logsSummary(await logs.logStats({}), "all filters", "2026-11-06T12:00:00+05:30");
   assert.match(summary.text, new RegExp(`^${N} log lines match all filters: ${errors} errors, ${warns} warnings\\.`));
   assert.match(summary.text, new RegExp(`"ftp timeout" \\(${ftp} times\\)`));
   assert.deepEqual(summary.evidence.map((e) => e.id), ["samvadia-10"]);
   assert.deepEqual(summary.unverifiedNumbers ?? [], [], "every number is a fact");
 });
 
-await test("the /api/summaries scope=logs path counts everything too", () => {
-  const s = getSummary(new URLSearchParams("scope=logs&range=all"));
+await test("the /api/summaries scope=logs path counts everything too", async () => {
+  const s = await getSummary(new URLSearchParams("scope=logs&range=all"));
   assert.match(s.text, new RegExp(`^${N} log lines match`));
 });
 

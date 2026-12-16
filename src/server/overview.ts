@@ -8,11 +8,17 @@ import { buildPipelines } from "./pipelines";
 import { systemsFor, worst } from "./systems";
 import { istDate, nowIso } from "./time";
 
-export function buildOverview(m: Moment, range: OverviewRange = "24h"): Overview {
+export async function buildOverview(m: Moment, range: OverviewRange = "24h"): Promise<Overview> {
   const now = nowIso();
   const pipelines = buildPipelines(m);
-  const systems = systemsFor(m, range);
-  const uptime = stackUptime(m);
+  const [systems, uptime, replayFromVal, fixes, tel] = await Promise.all([
+    systemsFor(m, range),
+    stackUptime(m),
+    replayFrom(),
+    listFixes(m),
+    telemetry(m, range),
+  ]);
+  const [streakList, gaugeList] = await Promise.all([streaks(m, systems), gauges(m, uptime)]);
   const sam = m.ops.samvadia.summary;
   const soc = m.ops.socia.summary;
   const date = istDate(m.atMs);
@@ -21,7 +27,7 @@ export function buildOverview(m: Moment, range: OverviewRange = "24h"): Overview
     generatedAt: now,
     asOf: m.asOf,
     replay: m.replay,
-    replayFrom: replayFrom(),
+    replayFrom: replayFromVal,
     health: worst([...pipelines.map((p) => p.health), ...systems.map((x) => x.health)]),
     headline: headlineFor(m.alerts),
     aiSummary: dayNarrative({ date, today: true, samvadia: sam, socia: soc, problems, alerts: m.alerts, incidents: m.incidents.filter((i) => istDate(i.openedAt) === date) }, now),
@@ -35,12 +41,12 @@ export function buildOverview(m: Moment, range: OverviewRange = "24h"): Overview
       openAlerts: m.alerts.filter((a) => a.state === "open").length,
       openIncidents: m.incidents.filter((i) => i.status !== "resolved").length,
     },
-    fixes: listFixes(m).slice(0, 5),
+    fixes: fixes.slice(0, 5),
     systems,
     uptime,
-    streaks: streaks(m, systems),
-    telemetry: telemetry(m, range),
-    gauges: gauges(m, uptime),
+    streaks: streakList,
+    telemetry: tel,
+    gauges: gaugeList,
     lastChange: latestChange(m.atMs),
     range,
     activeAlerts: m.alerts.filter((a) => a.state !== "resolved").slice(0, 15),
@@ -48,12 +54,12 @@ export function buildOverview(m: Moment, range: OverviewRange = "24h"): Overview
 }
 
 // No `at` is the live board; `at` replays today up to that moment from stored history.
-export function getOverview(at?: string | null, range: OverviewRange = "24h"): Overview {
-  if (at === undefined || at === null || at === "") return buildOverview(liveMoment(), range);
-  return buildOverview(momentAt(parseReplayAt(at)), range);
+export async function getOverview(at?: string | null, range: OverviewRange = "24h"): Promise<Overview> {
+  if (at === undefined || at === null || at === "") return buildOverview(await liveMoment(), range);
+  return buildOverview(await momentAt(await parseReplayAt(at)), range);
 }
 
-export function liveGauges() {
-  const m = liveMoment();
-  return gauges(m, stackUptime(m));
+export async function liveGauges() {
+  const m = await liveMoment();
+  return gauges(m, await stackUptime(m));
 }

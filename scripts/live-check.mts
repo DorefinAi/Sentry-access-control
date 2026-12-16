@@ -39,7 +39,7 @@ const time = await load<typeof import("../src/server/time")>("time.ts");
 await monitor.monitorOnce();
 await new Promise((r) => setTimeout(r, 1500));
 await monitor.monitorOnce();
-const o = overview.getOverview();
+const o = await overview.getOverview();
 console.log("health:", o.health, "| headline:", o.headline, "| replayFrom:", o.replayFrom);
 console.log("pipelines:", o.pipelines.map((p) => `${p.id}=${p.health} [${p.stages.map((s) => `${s.id}:${s.health}:${s.count}`).join(" ")}]`).join(" | "));
 console.log("gauges:", o.gauges.map((g) => `${g.id}=${g.display}(${g.health})`).join(" "));
@@ -47,12 +47,12 @@ console.log("counts:", JSON.stringify(o.counts));
 console.log("telemetry buckets:", o.telemetry.length, "errors today:", o.telemetry.reduce((n, p) => n + p.errors, 0));
 console.log("streaks:", o.streaks.length, "| uptime:", JSON.stringify({ ...o.uptime, lastOutage: o.uptime.lastOutage?.reason ?? null }));
 console.log("summary:", o.aiSummary.text, "| unverified:", o.aiSummary.unverifiedNumbers);
-for (const s of systems.listSystems()) console.log(`  ${s.id.padEnd(16)} ${s.health.padEnd(7)} ${s.summary.slice(0, 110)}`);
+for (const s of await systems.listSystems()) console.log(`  ${s.id.padEnd(16)} ${s.health.padEnd(7)} ${s.summary.slice(0, 110)}`);
 console.log("alerts:", o.fixes.map((f) => `${f.severity}: ${f.impact}`));
-console.log("report dates:", reports.reportDates());
-const r = reports.dailyReport(time.todayIst());
+console.log("report dates:", await reports.reportDates());
+const r = await reports.dailyReport(time.todayIst());
 console.log("daily:", JSON.stringify(r.flow), "failures:", JSON.stringify(r.failures), "uptime rows:", r.uptime.length);
-console.log("build log:", JSON.stringify(reports.buildLog()[0], null, 1).slice(0, 1500));
+console.log("build log:", JSON.stringify((await reports.buildLog())[0], null, 1).slice(0, 1500));
 try {
   const { hits, partial } = await trace.searchTraces("");
   console.log("trace search:", hits.length, hits.slice(0, 2), partial ? `partial: ${partial}` : "");
@@ -65,7 +65,7 @@ try {
 }
 const lr = await logins.loginReport(time.todayIst());
 console.log("logins:", JSON.stringify(lr.totals), JSON.stringify(lr.byApp));
-const page = logs.queryLogs(logs.parseLogQuery(new URLSearchParams("range=all")));
+const page = await logs.queryLogs(logs.parseLogQuery(new URLSearchParams("range=all")));
 console.log("logs: total", page.total, "noise", JSON.stringify(page.noise), "groups", page.errorGroups?.length);
 const ch = await changes.listChanges(new URLSearchParams("limit=5"));
 console.log("changes:", ch.map((c) => `${c.repo} ${c.at} ${c.summary.slice(0, 50)}`));

@@ -130,7 +130,7 @@ await test("a heartbeat older than 1 h is gone: unknown, so no alert and no effe
   assert.equal(r.health, "unknown");
   assert.match(r.reason, /gone, ignored/);
   const { heartbeatStale } = await load<typeof import("../detect/rules")>("../detect/rules.ts");
-  assert.equal(heartbeatStale({ probes: [r], levels: d.levels } as Parameters<typeof heartbeatStale>[0]).length, 0);
+  assert.equal((await heartbeatStale({ probes: [r], levels: d.levels } as Parameters<typeof heartbeatStale>[0])).length, 0);
   d.ops.samvadia.summary!.processes = [{ process: "old-worker", system: "samvadia-worker", host: "PC", startedAt: iso(9e7), beatAt: iso(5 * 3_600_000) }];
   const sys = probes.composeSystems(await probes.runProbes(d), () => "none");
   assert.equal(sys["samvadia-worker"].health, "unknown");
@@ -192,46 +192,46 @@ await test("systems take the worst known part; unknown only when nothing knows",
 const MIN = 60_000;
 const T = Date.parse("2026-11-20T08:00:00+05:30");
 
-await test("samples are stored as spans: same health stretches, a change starts a new span", () => {
-  for (let i = 0; i <= 10; i++) health.recordHealth("ftp", "ok", "fine", T + i * 30_000); // 08:00 - 08:05
-  for (let i = 11; i <= 20; i++) health.recordHealth("ftp", "down", `421 at ${i}`, T + i * 30_000); // 08:05:30 - 08:10
-  for (let i = 21; i <= 40; i++) health.recordHealth("ftp", "ok", "fine", T + i * 30_000); // 08:10:30 - 08:20
-  const spans = health.spansBetween("ftp", T, T + 60 * MIN);
+await test("samples are stored as spans: same health stretches, a change starts a new span", async () => {
+  for (let i = 0; i <= 10; i++) await health.recordHealth("ftp", "ok", "fine", T + i * 30_000); // 08:00 - 08:05
+  for (let i = 11; i <= 20; i++) await health.recordHealth("ftp", "down", `421 at ${i}`, T + i * 30_000); // 08:05:30 - 08:10
+  for (let i = 21; i <= 40; i++) await health.recordHealth("ftp", "ok", "fine", T + i * 30_000); // 08:10:30 - 08:20
+  const spans = await health.spansBetween("ftp", T, T + 60 * MIN);
   assert.deepEqual(spans.map((s) => s.health), ["ok", "down", "ok"]);
   assert.equal(spans[1].fromMs, T + 5 * MIN, "a change joins the previous span without a gap");
   assert.equal(spans[1].reason, "421 at 20", "a problem keeps its latest wording");
 });
 
-await test("uptime counts watched time only; down 5 of 20 min is 75%", () => {
-  assert.equal(health.uptimePct("ftp", T, T + 20 * MIN), 75);
-  assert.equal(health.uptimePct("ftp", T - 60 * MIN, T + 20 * MIN), 75, "time before Sentry watched is not counted");
-  assert.equal(health.uptimePct("nothing", T, T + MIN), null);
+await test("uptime counts watched time only; down 5 of 20 min is 75%", async () => {
+  assert.equal(await health.uptimePct("ftp", T, T + 20 * MIN), 75);
+  assert.equal(await health.uptimePct("ftp", T - 60 * MIN, T + 20 * MIN), 75, "time before Sentry watched is not counted");
+  assert.equal(await health.uptimePct("nothing", T, T + MIN), null);
 });
 
-await test("outages, the current streak and the longest streak come from the spans", () => {
-  const out = health.outages("ftp", T, T + 20 * MIN);
+await test("outages, the current streak and the longest streak come from the spans", async () => {
+  const out = await health.outages("ftp", T, T + 20 * MIN);
   assert.equal(out.length, 1);
   assert.equal(Date.parse(out[0].from), T + 5 * MIN);
   assert.equal(Date.parse(out[0].to!), T + 10 * MIN);
-  const s = health.streakAt("ftp", T + 20 * MIN);
+  const s = await health.streakAt("ftp", T + 20 * MIN);
   assert.equal(s.streakSec, 600);
   assert.equal(s.longestStreakSec, 600);
   assert.equal(Date.parse(s.upSince), T + 10 * MIN);
-  assert.equal(health.healthAt("ftp", T + 7 * MIN)?.health, "down");
+  assert.equal((await health.healthAt("ftp", T + 7 * MIN))?.health, "down");
 });
 
-await test("an outage still going on has no end and a zero streak", () => {
-  for (let i = 41; i <= 44; i++) health.recordHealth("ftp", "down", "421", T + i * 30_000);
-  const s = health.streakAt("ftp", T + 22 * MIN);
+await test("an outage still going on has no end and a zero streak", async () => {
+  for (let i = 41; i <= 44; i++) await health.recordHealth("ftp", "down", "421", T + i * 30_000);
+  const s = await health.streakAt("ftp", T + 22 * MIN);
   assert.equal(s.streakSec, 0);
   assert.equal(s.lastOutage?.to, null);
 });
 
-await test("a gap (Sentry was off) is not filled in", () => {
-  health.recordHealth("ftp", "down", "421", T + 60 * MIN);
-  const spans = health.spansBetween("ftp", T + 50 * MIN, T + 61 * MIN);
+await test("a gap (Sentry was off) is not filled in", async () => {
+  await health.recordHealth("ftp", "down", "421", T + 60 * MIN);
+  const spans = await health.spansBetween("ftp", T + 50 * MIN, T + 61 * MIN);
   assert.equal(spans.at(-1)!.fromMs, T + 60 * MIN, "a new span after the gap");
-  assert.equal(health.healthAt("ftp", T + 40 * MIN), null, "nothing known in the gap");
+  assert.equal(await health.healthAt("ftp", T + 40 * MIN), null, "nothing known in the gap");
 });
 
 await test("parseXVideosFlag reads only XVIDEOS key and ignores all other env keys", () => {

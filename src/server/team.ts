@@ -9,21 +9,20 @@ import { badRequest, conflict, HttpError, notFound } from "./http";
 import { listSessions, type StoredSession } from "./liveSessions";
 import { MAX_PASSWORD, MIN_PASSWORD, hashPassword } from "./password.mjs";
 import { endOtherSessions } from "./session";
-import { addNotification, liveNow, recordAction, store } from "./store";
+import { addNotification, ensureStore, liveNow, recordAction, type ConsoleLogin } from "./store";
 import { loadUsers, ROLE_LABEL, ROLES, updateUsers, USERNAME_RE, type StoredUser } from "./users";
 import { isRecord, oneOf, singleLine } from "./validate";
 
-// sessions: the live ones from sessions.local.json (listSessions()).
-function toTeamUser(u: StoredUser, sessions: StoredSession[]): TeamUser {
-  const logins = store().loginLog.filter((l) => l.user === u.username && l.result === "success");
+function toTeamUser(u: StoredUser, sessions: StoredSession[], loginLog: ConsoleLogin[]): TeamUser {
+  const logins = loginLog.filter((l) => l.user === u.username && l.result === "success");
   const last = [...logins].sort((a, b) => ms(b.at) - ms(a.at))[0];
   const active = u.disabled ? 0 : sessions.filter((s) => s.user === u.username && s.iat >= (u.sessionsValidAfter ?? 0)).length;
   return { username: u.username, name: u.name, role: u.role, disabled: !!u.disabled, createdAt: u.createdAt ?? null, lastLoginAt: last?.at ?? null, activeSessions: active };
 }
 
 export async function listTeam(): Promise<TeamUser[]> {
-  const [users, sessions] = await Promise.all([loadUsers(), listSessions()]);
-  return (users ?? []).map((u) => toTeamUser(u, sessions));
+  const [users, sessions, s] = await Promise.all([loadUsers(), listSessions(), ensureStore()]);
+  return (users ?? []).map((u) => toTeamUser(u, sessions, s.loginLog));
 }
 
 const ownersOnly = (text: string) => new HttpError(403, "forbidden", text);
@@ -62,10 +61,10 @@ export function parseTeamUserPatch(body: unknown): TeamUserPatch {
   return patch;
 }
 
-function announce(actor: string, text: string, username: string) {
+async function announce(actor: string, text: string, username: string) {
   const at = liveNow();
-  recordAction({ at, user: actor, kind: "team", text });
-  addNotification({ at, kind: "team_change", severity: "info", title: text, body: `Team account ${username}`, evidence: [] });
+  await recordAction({ at, user: actor, kind: "team", text });
+  await addNotification({ at, kind: "team_change", severity: "info", title: text, body: `Team account ${username}`, evidence: [] });
 }
 
 export async function createTeamUser(input: TeamUserCreate, by: Session): Promise<TeamUser> {
@@ -79,8 +78,8 @@ export async function createTeamUser(input: TeamUserCreate, by: Session): Promis
     users.push(user);
     return user;
   });
-  announce(actor, `${actor} added ${created.username} as ${ROLE_LABEL[created.role].toLowerCase()}`, created.username);
-  return toTeamUser(created, []);
+  await announce(actor, `${actor} added ${created.username} as ${ROLE_LABEL[created.role].toLowerCase()}`, created.username);
+  return toTeamUser(created, [], []);
 }
 
 // Admins and owners can manage the team; at least one of them must stay enabled.
@@ -126,6 +125,7 @@ export async function patchTeamUser(username: string, patch: TeamUserPatch, by: 
     return { ...user };
   });
   if (updated.disabled || passwordHash) await endOtherSessions(username);
-  for (const change of changes) announce(actor, `${actor} ${change}`, username);
-  return toTeamUser(updated, await listSessions(username));
+  for (const change of changes) await announce(actor, `${actor} ${change}`, username);
+  const [sessions, s] = await Promise.all([listSessions(username), ensureStore()]);
+  return toTeamUser(updated, sessions, s.loginLog);
 }

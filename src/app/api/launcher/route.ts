@@ -7,6 +7,6 @@ export const dynamic = "force-dynamic";
 export function GET(req: Request) {
   return handle(req, async () => {
     await requireSession(req);
-    return Response.json(listLauncher());
+    return Response.json(await listLauncher());
   });
 }

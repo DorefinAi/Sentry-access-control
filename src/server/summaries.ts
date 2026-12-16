@@ -9,20 +9,23 @@ import { dateParam, oneOf } from "./validate";
 
 const SCOPES: SummaryScope[] = ["day", "logs", "incident"];
 
-export function getSummary(params: URLSearchParams): AiSummary {
+export async function getSummary(params: URLSearchParams): Promise<AiSummary> {
   const scope = oneOf(params.get("scope") ?? "", SCOPES, "scope");
   const now = nowIso();
 
   if (scope === "day") {
     const date = dateParam(params.get("date"), todayIst());
-    if (date !== todayIst() && !reportDates().includes(date)) throw notFound(`No data for ${date}. Days with data: ${reportDates().slice(0, 10).join(", ") || "none yet"}.`);
-    return dayNarrative(dayFacts(date), now);
+    const dates = await reportDates();
+    if (date !== todayIst() && !dates.includes(date)) {
+      throw notFound(`No data for ${date}. Days with data: ${dates.slice(0, 10).join(", ") || "none yet"}.`);
+    }
+    return dayNarrative(await dayFacts(date), now);
   }
 
   if (scope === "incident") {
     const id = params.get("id");
     if (!id) throw badRequest("id is required for scope=incident, for example id=INC-0008.");
-    return incidentDraft(getIncidentRecord(id), now);
+    return incidentDraft(await getIncidentRecord(id), now);
   }
 
   // scope=logs takes the same filters as /api/logs, plus date=YYYY-MM-DD as a shortcut for one day.
@@ -40,5 +43,5 @@ export function getSummary(params: URLSearchParams): AiSummary {
     date ? `on ${date}` : null,
     q.noise ? null : "without request lines",
   ].filter(Boolean);
-  return logsSummary(logStats(q), label.length ? label.join(", ") : "all filters", now);
+  return logsSummary(await logStats(q), label.length ? label.join(", ") : "all filters", now);
 }

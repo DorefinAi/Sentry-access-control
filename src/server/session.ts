@@ -7,7 +7,8 @@ import { ist, istDate, ms, todayIst } from "./time";
 import { authConfig, clearSessionCookie, readCookie, ROLE_RANK, SESSION_COOKIE, sessionCookie, signSession, verifySession, type RoleId, type Session } from "./auth";
 import { badRequest, HttpError } from "./http";
 import { addSession, checkToken, endSession, endSessionsOf, listSessions, touchSession, type Checked } from "./liveSessions";
-import { markAuditDirty, store, type Action, type ConsoleLogin } from "./store";
+import { ensureStore, loginFailures, markAuditDirty, saveAudit, type Action, type ConsoleLogin } from "./store";
+import { storageBackendName } from "./storage";
 import { checkLogin, findUser, ROLE_LABEL } from "./users";
 import { isRecord, text } from "./validate";
 
@@ -52,7 +53,7 @@ function tooMany(lockedUntil: number): Response {
 // A correct password clears the keys (clearFailures), so only wrong tries add up.
 export function takeAttempt(keys: string[]): Response | null {
   const now = Date.now();
-  const fails = store().loginFailures;
+  const fails = loginFailures();
   for (const key of keys) {
     const entry = fails.get(key);
     if (entry && entry.lockedUntil > now) return tooMany(entry.lockedUntil);
@@ -97,7 +98,7 @@ export function trimLoginLog(log: ConsoleLogin[]): void {
 export const failDelay = () => sleep(FAIL_DELAY_MS);
 
 export function clearFailures(...keys: string[]): void {
-  for (const key of keys) store().loginFailures.delete(key);
+  for (const key of keys) loginFailures().delete(key);
 }
 
 // ─── Login / logout ─────────────────────────────────────────────────────────
@@ -110,22 +111,25 @@ export function parseLoginRequest(body: unknown): LoginRequest {
   return { username, password: body.password };
 }
 
-function nextLoginId(): string {
-  return `login-sentry-${String(store().loginLog.length + 1).padStart(4, "0")}`;
+async function nextLoginId(): Promise<string> {
+  const s = await ensureStore();
+  return `login-sentry-${String(s.loginLog.length + 1).padStart(4, "0")}`;
 }
 
-function logAttempt(req: Request, entry: Omit<ConsoleLogin, "id" | "ip" | "userAgent" | "at"> & { at?: string; id?: string }): ConsoleLogin {
+async function logAttempt(req: Request, entry: Omit<ConsoleLogin, "id" | "ip" | "userAgent" | "at"> & { at?: string; id?: string }): Promise<ConsoleLogin> {
+  const s = await ensureStore();
   const record: ConsoleLogin = {
     at: ist(Date.now()),
     ip: clientIp(req),
     userAgent: (req.headers.get("user-agent") ?? "unknown").slice(0, 120),
     ...entry,
-    id: entry.id ?? nextLoginId(),
+    id: entry.id ?? (await nextLoginId()),
   };
-  const log = store().loginLog;
+  const log = s.loginLog;
   log.push(record);
   trimLoginLog(log);
   markAuditDirty();
+  if (storageBackendName() === "postgres") await saveAudit();
   return record;
 }
 
@@ -136,13 +140,13 @@ export async function login(req: Request, input: LoginRequest): Promise<Response
   const keys = [`ip:${ip}`, `user:${username}`];
   const blocked = takeAttempt(keys);
   if (blocked) {
-    logAttempt(req, { user: username, name: null, role: null, result: "locked" });
+    await logAttempt(req, { user: username, name: null, role: null, result: "locked" });
     return blocked;
   }
 
   const { user, known, disabled } = await checkLogin(username, input.password);
   if (!user) {
-    logAttempt(req, { user: username, name: null, role: null, result: disabled ? "locked" : known ? "bad_password" : "unknown_user" });
+    await logAttempt(req, { user: username, name: null, role: null, result: disabled ? "locked" : known ? "bad_password" : "unknown_user" });
     await failDelay();
     // Same answer for a disabled account as for a wrong password.
     const body: ApiError = { error: "unauthorized", message: "Wrong username or password." };
@@ -153,28 +157,30 @@ export async function login(req: Request, input: LoginRequest): Promise<Response
   // Random, so an id is never reused (a sequential one restarted at 1 after a restart).
   const sid = crypto.randomUUID();
   const { token, session } = await signSession(user.username, user.role, key, sid);
-  const previous = lastLoginBefore(session);
+  const previous = await lastLoginBefore(session);
   const signedInAt = ist(session.iat * 1000);
-  const rec = logAttempt(req, { id: sid, user: user.username, name: user.name, role: ROLE_LABEL[user.role], result: "success", iat: session.iat, at: signedInAt, lastSeen: signedInAt });
+  const rec = await logAttempt(req, { id: sid, user: user.username, name: user.name, role: ROLE_LABEL[user.role], result: "success", iat: session.iat, at: signedInAt, lastSeen: signedInAt });
   await addSession({ sid, user: user.username, iat: session.iat, exp: session.exp, startedAt: signedInAt, ip: rec.ip, userAgent: rec.userAgent });
   const response: LoginResponse = { profile: await buildProfile(session, previous) };
   return Response.json(response, { headers: { "Set-Cookie": sessionCookie(token, isHttps(req)), "Cache-Control": "no-store" } });
 }
 
-function recordFor(session: Session): ConsoleLogin | undefined {
-  return session.sid ? store().loginLog.find((l) => l.id === session.sid && l.user === session.u && l.result === "success") : undefined;
+async function recordFor(session: Session): Promise<ConsoleLogin | undefined> {
+  const s = await ensureStore();
+  return session.sid ? s.loginLog.find((l) => l.id === session.sid && l.user === session.u && l.result === "success") : undefined;
 }
 
-// Ends this session for good (its id leaves sessions.local.json), then clears the cookie.
+// Ends this session for good (its id leaves sessions), then clears the cookie.
 export async function logout(req: Request): Promise<Response> {
   const cfg = authConfig();
   const session = cfg ? await verifySession(readCookie(req.headers.get("cookie"), SESSION_COOKIE), cfg.secret) : null;
   if (session?.sid) {
     await endSession(session.sid);
-    const rec = recordFor(session);
+    const rec = await recordFor(session);
     if (rec) {
       rec.endedAt = ist(Date.now());
       markAuditDirty();
+      if (storageBackendName() === "postgres") await saveAudit();
     }
   }
   return Response.json({ ok: true }, { headers: { "Set-Cookie": clearSessionCookie(isHttps(req)), "Cache-Control": "no-store" } });
@@ -187,12 +193,16 @@ export type Current = Checked;
 export async function currentSession(req: Request): Promise<Current | null> {
   const current = await checkToken(readCookie(req.headers.get("cookie"), SESSION_COOKIE));
   if (!current) return null;
-  const rec = recordFor(current.session);
+  const rec = await recordFor(current.session);
   if (rec) {
     const seen = ist(Date.now());
-    // Saved when the minute changes, not on every request (each save rewrites the whole audit file)
-    if (rec.lastSeen?.slice(0, 16) !== seen.slice(0, 16)) markAuditDirty();
+    const changedMinute = rec.lastSeen?.slice(0, 16) !== seen.slice(0, 16);
     rec.lastSeen = seen;
+    // Saved when the minute changes, not on every request
+    if (changedMinute) {
+      markAuditDirty();
+      if (storageBackendName() === "postgres") await saveAudit();
+    }
   }
   return current;
 }
@@ -230,20 +240,21 @@ export async function requireRole(req: Request, min: RoleId): Promise<Session> {
 // A fresh cookie for the same session, issued now; used after "sign out other sessions"
 // so this one stays valid while everything issued earlier stops working.
 export async function reissueCookie(req: Request, current: Current, issuedAt = nowSec()): Promise<string> {
-  const rec = recordFor(current.session);
+  const rec = await recordFor(current.session);
   const { token } = await signSession(current.session.u, current.user.role, secret(), current.session.sid, issuedAt);
   if (current.session.sid) await touchSession(current.session.sid, issuedAt);
   if (rec) {
     rec.iat = issuedAt;
     markAuditDirty();
+    if (storageBackendName() === "postgres") await saveAudit();
   }
   return sessionCookie(token, isHttps(req));
 }
 
-// Live sessions from sessions.local.json, so the list is right after a restart; last seen comes
-// from this server's memory when it has it.
+// Live sessions from session store, so the list is right after a restart; last seen comes
+// from the audit log when present.
 export async function sessionsOf(username: string, validAfter = 0, currentSid?: string): Promise<SessionInfo[]> {
-  const log = store().loginLog;
+  const log = (await ensureStore()).loginLog;
   return (await listSessions(username))
     .filter((s) => s.iat >= validAfter)
     .sort((a, b) => ms(b.startedAt) - ms(a.startedAt))
@@ -257,18 +268,19 @@ export async function sessionsOf(username: string, validAfter = 0, currentSid?: 
     }));
 }
 
-// Ends every other session of this user, for good (sessions.local.json) and in this server's log.
+// Ends every other session of this user, for good (sessions store) and in the audit log.
 export async function endOtherSessions(username: string, keepSid?: string): Promise<void> {
   await endSessionsOf(username, keepSid);
   const stamp = ist(Date.now());
-  for (const l of store().loginLog) {
+  for (const l of (await ensureStore()).loginLog) {
     if (l.user === username && l.result === "success" && !l.endedAt && l.id !== keepSid) l.endedAt = stamp;
   }
   markAuditDirty();
+  if (storageBackendName() === "postgres") await saveAudit();
 }
 
-function lastLoginBefore(session: Session): { at: string; ip: string } | null {
-  const before = store()
+async function lastLoginBefore(session: Session): Promise<{ at: string; ip: string } | null> {
+  const before = (await ensureStore())
     .loginLog.filter((l) => l.user === session.u && l.result === "success" && ms(l.at) < session.iat * 1000 && l.id !== session.sid)
     .sort((a, b) => ms(b.at) - ms(a.at))[0];
   return before ? { at: before.at, ip: before.ip } : null;
@@ -276,12 +288,13 @@ function lastLoginBefore(session: Session): { at: string; ip: string } | null {
 
 // ─── Profile ────────────────────────────────────────────────────────────────
 
-export async function buildProfile(session: Session, lastLogin = lastLoginBefore(session)): Promise<Profile> {
-  const user = await findUser(session.u);
+export async function buildProfile(session: Session, lastLogin?: { at: string; ip: string } | null): Promise<Profile> {
+  const resolvedLastLogin = lastLogin !== undefined ? lastLogin : await lastLoginBefore(session);
+  const [user, s, onShiftRec] = await Promise.all([findUser(session.u), ensureStore(), recordFor(session)]);
   const name = user?.name ?? session.u;
   // Today's actions (IST) by this person, from the saved action log
   const today = todayIst();
-  const actions = store().actionLog.filter((a) => a.user === session.u && istDate(a.at) === today);
+  const actions = s.actionLog.filter((a) => a.user === session.u && istDate(a.at) === today);
   const count = (...kinds: Action["kind"][]) => actions.filter((a) => kinds.includes(a.kind)).length;
   return {
     username: session.u,
@@ -294,8 +307,8 @@ export async function buildProfile(session: Session, lastLogin = lastLoginBefore
       .join("")
       .slice(0, 2),
     // When this session signed in; a re-issued cookie keeps the original start.
-    onShiftSince: recordFor(session)?.at ?? ist(session.iat * 1000),
-    lastLogin,
+    onShiftSince: onShiftRec?.at ?? ist(session.iat * 1000),
+    lastLogin: resolvedLastLogin,
     actionsToday: { acked: count("ack"), resolved: count("resolve", "incident_resolved"), incidentsOpened: count("incident_opened"), notes: count("note", "incident_note") },
     recent: [...actions]
       .sort((a, b) => (a.realAt && b.realAt ? Date.parse(b.realAt) - Date.parse(a.realAt) : ms(b.at) - ms(a.at)))

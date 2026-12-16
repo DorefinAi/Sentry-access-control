@@ -9,7 +9,7 @@ type Ctx = { params: Promise<{ id: string }> };
 export function GET(req: Request, { params }: Ctx) {
   return handle(req, async () => {
     await requireSession(req);
-    return Response.json(getIncident((await params).id));
+    return Response.json(await getIncident((await params).id));
   });
 }
 
@@ -17,8 +17,8 @@ export function PATCH(req: Request, { params }: Ctx) {
   return handle(req, async () => {
     const session = await requireRole(req, "operator");
     const { id } = await params;
-    getIncident(id); // 404 before reading the body
+    await getIncident(id); // 404 before reading the body
     const patch = parseIncidentPatch(await readJson(req));
-    return Response.json(patchIncident(id, patch, session.u));
+    return Response.json(await patchIncident(id, patch, session.u));
   });
 }

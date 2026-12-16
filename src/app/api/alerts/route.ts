@@ -8,6 +8,6 @@ export function GET(req: Request) {
   return handle(req, async () => {
     await requireSession(req);
     const state = parseAlertState(new URL(req.url).searchParams.get("state"));
-    return Response.json(listAlerts(state));
+    return Response.json(await listAlerts(state));
   });
 }

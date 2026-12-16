@@ -53,7 +53,7 @@ export async function updateMyName(current: Current, body: unknown): Promise<Pro
       u.updatedAt = liveNow();
     }
   });
-  recordAction({ at: liveNow(), user: current.session.u, kind: "account", text: `Changed display name to "${name}"` });
+  await recordAction({ at: liveNow(), user: current.session.u, kind: "account", text: `Changed display name to "${name}"` });
   return buildProfile(current.session);
 }
 
@@ -92,7 +92,7 @@ export async function changeMyPassword(req: Request, current: Current, input: Pa
   });
   await endOtherSessions(current.session.u, current.session.sid);
   const cookie = await reissueCookie(req, current, issuedAt);
-  recordAction({ at: liveNow(), user: current.session.u, kind: "account", text: "Changed password; other sessions signed out" });
+  await recordAction({ at: liveNow(), user: current.session.u, kind: "account", text: "Changed password; other sessions signed out" });
   return new Response(null, { status: 204, headers: { "Set-Cookie": cookie, "Cache-Control": "no-store" } });
 }
 
@@ -153,6 +153,6 @@ export async function revokeOtherSessions(req: Request, current: Current): Promi
   });
   await endOtherSessions(current.session.u, current.session.sid);
   const cookie = await reissueCookie(req, current, issuedAt);
-  recordAction({ at: liveNow(), user: current.session.u, kind: "account", text: "Signed out all other sessions" });
+  await recordAction({ at: liveNow(), user: current.session.u, kind: "account", text: "Signed out all other sessions" });
   return new Response(null, { status: 204, headers: { "Set-Cookie": cookie, "Cache-Control": "no-store" } });
 }

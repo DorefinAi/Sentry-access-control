@@ -1,19 +1,13 @@
 // Sign-ins across the apps: each backend's GET /owner/ops/logins (assignment-desk and
 // reporter-portal from Samvadia, digital-desk from Socia) plus this console's own sign-ins.
-// Each backend's answer is reported in `sources` (ok / stale / not reachable / not connected), so a
-// backend Sentry cannot read never shows as zero sign-ins. Its true day totals (contract v1.1) are
-// used when it sends them, and a cut event list is flagged. Flags are worked out here: new_ip (an
-// address this person never signed in from before, remembered in login_ips across days),
-// off_hours (before 06:00 or from 23:00 IST), repeated_failures (3+ failed tries from one address
-// within 10 min). Answers are cached for 30 s per backend and day.
 import type { AppName, LoginEvent, LoginReport, LoginSource } from "@/types/control";
 import { SYSTEM_LABEL } from "@/types/people";
 import { SESSION_TTL_SEC } from "./auth";
-import { db, transaction } from "./db";
 import { fetchLogins } from "./ops/client";
 import { opsState } from "./ops/pull";
 import { OPS_SOURCES, type OpsLogins, type OpsSource } from "./ops/types";
-import { store, type ConsoleLogin } from "./store";
+import { storage } from "./storage";
+import { ensureStore, type ConsoleLogin } from "./store";
 import { ist, istDate, istHour, ms, nowMs, todayIst } from "./time";
 
 export const APPS: AppName[] = ["assignment-desk", "reporter-portal", "digital-desk", "sentry"];
@@ -35,7 +29,7 @@ export function resetLoginCache(): void {
 
 async function backendLogins(source: OpsSource, date: string, fetchImpl?: typeof fetch): Promise<{ data: OpsLogins | null; status: LoginSource }> {
   const base = { source, label: SYSTEM_LABEL[source], apps: SOURCE_APPS[source], truncated: false, totals: null };
-  const st = opsState(source);
+  const st = await opsState(source);
   if (!st.configured) return { data: null, status: { ...base, state: "not_connected", asOf: null, message: st.error } };
   const key = `${source}:${date}`;
   const hit = cache().get(key);
@@ -66,22 +60,24 @@ function pruneCache(now: number): void {
   while (c.size > CACHE_MAX) c.delete([...c.entries()].sort((a, b) => a[1].at - b[1].at)[0][0]);
 }
 
-// The console's own sign-ins (kept in the audit file).
-function consoleEvents(date: string): Raw[] {
-  return store()
-    .loginLog.filter((l) => istDate(l.at) === date)
+// The console's own sign-ins (kept in the audit store).
+async function consoleEvents(date: string): Promise<Raw[]> {
+  const s = await ensureStore();
+  return s.loginLog
+    .filter((l) => istDate(l.at) === date)
     .map((l) => ({ id: l.id, at: l.at, app: "sentry" as const, user: l.user, name: l.name, role: l.role, ip: l.ip, userAgent: l.userAgent, result: l.result }));
 }
 
-function consoleSessions(): LoginReport["activeSessions"] {
+async function consoleSessions(): Promise<LoginReport["activeSessions"]> {
   const now = nowMs();
-  return store()
-    .loginLog.filter((l: ConsoleLogin) => l.result === "success" && l.iat && !l.endedAt && (l.iat + SESSION_TTL_SEC) * 1000 > now)
+  const s = await ensureStore();
+  return s.loginLog
+    .filter((l: ConsoleLogin) => l.result === "success" && l.iat && !l.endedAt && (l.iat + SESSION_TTL_SEC) * 1000 > now)
     .map((l) => ({ app: "sentry" as const, user: l.user, since: l.at, lastSeen: l.lastSeen ?? null, ip: l.ip || null }));
 }
 
 /** Adds the flags to a day's events and remembers every successful address. One pass per address. */
-export function flagEvents(events: Raw[]): LoginEvent[] {
+export async function flagEvents(events: Raw[]): Promise<LoginEvent[]> {
   const sorted = [...events].sort((a, b) => ms(a.at) - ms(b.at));
   const flags = new Map<Raw, LoginEvent["flags"]>(sorted.map((e) => [e, []]));
 
@@ -100,19 +96,15 @@ export function flagEvents(events: Raw[]): LoginEvent[] {
     }
   }
 
-  const known = db().prepare("SELECT 1 FROM login_ips WHERE app = ? AND user = ? AND ip = ? AND first_ms < ?");
-  const anyBefore = db().prepare("SELECT 1 FROM login_ips WHERE app = ? AND user = ? AND first_ms < ? LIMIT 1");
-  for (const e of sorted) {
+  const newIpFlags = await storage().loginIps.checkNewIpsAndRecord(
+    sorted.map((e) => ({ app: e.app, user: e.user, ip: e.ip, atMs: ms(e.at), success: e.result === "success" })),
+  );
+  sorted.forEach((e, idx) => {
     const t = ms(e.at);
     const f = flags.get(e)!;
-    // Only "new" against an address history: a first-ever sign-in has nothing to compare with
-    if (e.result === "success" && e.user && e.ip && anyBefore.get(e.app, e.user, t) && !known.get(e.app, e.user, e.ip, t)) f.unshift("new_ip");
+    if (newIpFlags[idx]) f.unshift("new_ip");
     const hour = istHour(t);
     if (hour < 6 || hour >= 23) f.splice(f[0] === "new_ip" ? 1 : 0, 0, "off_hours");
-  }
-  transaction((d) => {
-    const insert = d.prepare("INSERT INTO login_ips (app, user, ip, first_ms) VALUES (?, ?, ?, ?) ON CONFLICT (app, user, ip) DO UPDATE SET first_ms = min(first_ms, excluded.first_ms)");
-    for (const e of sorted) if (e.result === "success" && e.user && e.ip) insert.run(e.app, e.user, e.ip, ms(e.at));
   });
   return sorted.map((e) => ({ ...e, flags: flags.get(e)! }));
 }
@@ -127,10 +119,10 @@ export function hideForViewer(e: LoginEvent): LoginEvent {
 
 export async function loginReport(date: string, app?: AppName, { revealFailedUsers = false, fetchImpl }: { revealFailedUsers?: boolean; fetchImpl?: typeof fetch } = {}): Promise<LoginReport> {
   const answers = await Promise.all(OPS_SOURCES.map((s) => backendLogins(s, date, fetchImpl)));
-  const raw: Raw[] = [...answers.flatMap((a) => a.data?.events ?? []), ...consoleEvents(date)];
-  const all = flagEvents(raw).filter((e) => !app || e.app === app);
+  const raw: Raw[] = [...answers.flatMap((a) => a.data?.events ?? []), ...(await consoleEvents(date))];
+  const all = (await flagEvents(raw)).filter((e) => !app || e.app === app);
   const today = date === todayIst();
-  const sessions = [...(today ? answers.flatMap((a) => a.data?.activeSessions ?? []) : []), ...(today ? consoleSessions() : [])]
+  const sessions = [...(today ? answers.flatMap((a) => a.data?.activeSessions ?? []) : []), ...(today ? await consoleSessions() : [])]
     .filter((s) => !app || s.app === app)
     .map((s) => (revealFailedUsers ? s : { ...s, user: HIDDEN_USER, ip: null }));
   const ok = (e: LoginEvent) => e.result === "success";

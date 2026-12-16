@@ -75,27 +75,28 @@ function suggestionsExcept(...skip: string[]): string[] {
     .slice(0, 3);
 }
 
-function broke(): Answer {
-  const live = listAlerts().filter((a) => a.state !== "resolved");
-  const incidents = listIncidents().filter((i) => istDate(i.openedAt) === todayIst());
-  const lines = live.length
-    ? live.map((a) => `- **${a.severity}** ${a.title}${a.state === "acked" ? " (acked)" : ""}`)
+async function broke(): Promise<Answer> {
+  const [live, allIncidents] = await Promise.all([listAlerts(), listIncidents()]);
+  const openAlerts = live.filter((a) => a.state !== "resolved");
+  const incidents = allIncidents.filter((i) => istDate(i.openedAt) === todayIst());
+  const lines = openAlerts.length
+    ? openAlerts.map((a) => `- **${a.severity}** ${a.title}${a.state === "acked" ? " (acked)" : ""}`)
     : ["- Nothing open right now."];
   const done = incidents.filter((i) => i.status === "resolved");
   return {
     text: [
-      `**${live.length} open or acked ${live.length === 1 ? "alert" : "alerts"}:**`,
+      `**${openAlerts.length} open or acked ${openAlerts.length === 1 ? "alert" : "alerts"}:**`,
       ...lines,
       ...(done.length ? ["", `Already fixed today: ${done.map((i) => `${i.id} (${i.title})`).join("; ")}.`] : []),
     ].join("\n"),
-    evidence: [...live.map((a) => ({ kind: "alert" as const, id: a.id, label: a.title })), ...incidents.map((i) => ({ kind: "incident" as const, id: i.id, label: i.id }))],
+    evidence: [...openAlerts.map((a) => ({ kind: "alert" as const, id: a.id, label: a.title })), ...incidents.map((i) => ({ kind: "incident" as const, id: i.id, label: i.id }))],
     suggestions: [SUGGEST.fix, SUGGEST.daily, SUGGEST.ftp],
-    facts: { values: { live: live.length }, quotable: [...live.map((a) => a.title), ...done.flatMap((i) => [i.id, i.title])] },
+    facts: { values: { live: openAlerts.length }, quotable: [...openAlerts.map((a) => a.title), ...done.flatMap((i) => [i.id, i.title])] },
   };
 }
 
-function daily(): Answer {
-  const r = dailyReport(todayIst());
+async function daily(): Promise<Answer> {
+  const r = await dailyReport(todayIst());
   return {
     text: `${r.narrative.text}\n\nThe full report is under Reports.`,
     evidence: r.narrative.evidence,
@@ -120,8 +121,8 @@ async function logins(): Promise<Answer> {
   };
 }
 
-function fix(): Answer {
-  const fixes = listFixes().slice(0, 3);
+async function fix(): Promise<Answer> {
+  const fixes = (await listFixes()).slice(0, 3);
   if (!fixes.length) return { text: "Nothing to fix right now.", evidence: [], suggestions: suggestionsExcept(SUGGEST.fix), facts: {} };
   return {
     text: ["**Do these in order:**", ...fixes.map((f) => `${f.rank}. **${f.title}**: ${f.impact}.`), "", fixes[0].why].join("\n"),
@@ -172,8 +173,8 @@ async function trace(slug?: string): Promise<Answer> {
 }
 
 /** A Samvadia or Socia check as one plain line ("FTP: OK", "FTP failing: ..."), or why it is not known. */
-function checkLine(source: "samvadia" | "socia", id: string): { text: string; ok: boolean | null } {
-  const m = liveMoment();
+async function checkLine(source: "samvadia" | "socia", id: string): Promise<{ text: string; ok: boolean | null }> {
+  const m = await liveMoment();
   const summary = m.ops[source].summary;
   if (!summary) return { text: m.ops[source].problem ?? "No data.", ok: null };
   const c = summary.checks.find((x) => x.id === id);
@@ -183,12 +184,11 @@ function checkLine(source: "samvadia" | "socia", id: string): { text: string; ok
   return c.ok ? { text: `${c.label}: OK.${c.detail ? ` ${c.detail}.` : ""}${last}`, ok: true } : { text: `${c.label} failing${c.lastError ? `: ${c.lastError}` : ""}.${last}`, ok: false };
 }
 
-function octopus(): Answer {
-  const m = liveMoment();
-  const line = checkLine("samvadia", "octopus");
-  const alerts = listAlerts().filter((a) => a.state !== "resolved" && a.systems.includes("octopus"));
-  const latest = listIncidents().find((i) => i.systems.includes("octopus"));
-  const inc = latest ? getIncident(latest.id) : null;
+async function octopus(): Promise<Answer> {
+  const [m, line, allAlerts, allIncidents] = await Promise.all([liveMoment(), checkLine("samvadia", "octopus"), listAlerts(), listIncidents()]);
+  const alerts = allAlerts.filter((a) => a.state !== "resolved" && a.systems.includes("octopus"));
+  const latest = allIncidents.find((i) => i.systems.includes("octopus"));
+  const inc = latest ? await getIncident(latest.id) : null;
   const collected = m.ops.samvadia.summary?.flow.collected ?? null;
   const lines = [`**${line.ok === false ? "Octopus needs a look." : line.ok ? "Octopus is fetching the feed." : "Octopus status is not known."}** ${line.text}`];
   if (collected !== null) lines.push(`It has collected ${collected} stories today.`);
@@ -202,9 +202,9 @@ function octopus(): Answer {
   };
 }
 
-function ftp(): Answer {
-  const line = checkLine("samvadia", "ftp");
-  const alert = listAlerts().find((a) => a.state !== "resolved" && a.systems.includes("ftp"));
+async function ftp(): Promise<Answer> {
+  const [line, allAlerts] = await Promise.all([checkLine("samvadia", "ftp"), listAlerts()]);
+  const alert = allAlerts.find((a) => a.state !== "resolved" && a.systems.includes("ftp"));
   if (!alert) {
     return { text: `**${line.ok === false ? "FTP needs a look." : line.ok ? "FTP is fine." : "FTP status is not known."}** ${line.text}`, evidence: [{ kind: "system", id: "ftp", label: "FTP" }], suggestions: suggestionsExcept(SUGGEST.ftp), facts: { quotable: [line.text] } };
   }
@@ -216,8 +216,8 @@ function ftp(): Answer {
   };
 }
 
-function x(): Answer {
-  const m = liveMoment();
+async function x(): Promise<Answer> {
+  const m = await liveMoment();
   const s = m.ops.socia.summary;
   if (!s) return { text: `**X: no numbers.** ${m.ops.socia.problem ?? "Socia is not connected."}`, evidence: [{ kind: "system", id: "x", label: "X" }], suggestions: suggestionsExcept(SUGGEST.x), facts: { quotable: [m.ops.socia.problem] } };
   const operator = s.stages.find((st) => st.id === "operator");
@@ -291,13 +291,13 @@ export class StaticAssistant implements Assistant {
     const { intent, slug } = detectIntent(question, req.context?.slug);
     const answer: Answer =
       intent === "trace" ? await trace(slug)
-      : intent === "octopus" ? octopus()
-      : intent === "ftp" ? ftp()
-      : intent === "x" ? x()
+      : intent === "octopus" ? await octopus()
+      : intent === "ftp" ? await ftp()
+      : intent === "x" ? await x()
       : intent === "logins" ? await logins()
-      : intent === "fix" ? fix()
-      : intent === "broke" ? broke()
-      : intent === "daily" ? daily()
+      : intent === "fix" ? await fix()
+      : intent === "broke" ? await broke()
+      : intent === "daily" ? await daily()
       : help();
     return {
       message: { role: "assistant", text: answer.text },

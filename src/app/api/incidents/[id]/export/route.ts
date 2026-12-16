@@ -9,7 +9,7 @@ export function GET(req: Request, { params }: { params: Promise<{ id: string }> 
     await requireSession(req);
     const format = new URL(req.url).searchParams.get("format") ?? "md";
     if (format !== "md") throw badRequest("format must be md (the only export for now).");
-    const { filename, body } = incidentMarkdown((await params).id);
+    const { filename, body } = await incidentMarkdown((await params).id);
     return new Response(body, {
       headers: {
         "Content-Type": "text/markdown; charset=utf-8",

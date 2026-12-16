@@ -31,10 +31,13 @@ const STATE_RANK: Record<StoryState, number> = { done: 0, on_track: 1, stuck: 2,
 const PER_STEP_LOGS = 5;
 const NEAR_MS = 15 * 60_000;
 
-const configured = () => OPS_SOURCES.filter((s) => opsState(s).configured);
+const configured = async () => {
+  const states = await Promise.all(OPS_SOURCES.map(async (s) => [s, (await opsState(s)).configured] as const));
+  return states.filter(([, ok]) => ok).map(([s]) => s);
+};
 
 export async function searchTraces(q: string | null, fetchImpl?: typeof fetch): Promise<TraceSearchResult> {
-  const sources = configured();
+  const sources = await configured();
   const errors: string[] = [];
   const hits = new Map<string, TraceSearchHit>();
   await Promise.all(
@@ -102,7 +105,7 @@ export function attachLogs(steps: TraceStep[], logs: LogEntry[]): void {
 export async function getTrace(slug: string, fetchImpl?: typeof fetch): Promise<Trace> {
   const clean = slug.trim();
   if (!clean || clean.length > 120) throw notFound(`No story with slug ${slug}.`);
-  const sources = configured();
+  const sources = await configured();
   const errors: string[] = [];
   const found: [OpsSource, OpsStory][] = [];
   await Promise.all(
@@ -130,8 +133,8 @@ export async function getTrace(slug: string, fetchImpl?: typeof fetch): Promise<
   const main = found[0][1];
   const theSlug = main.slug;
 
-  attachLogs(steps, logsForSlug(theSlug));
-  const alerts = listAlerts().filter((a) => a.state !== "resolved" && a.evidence.some((e) => e.kind === "trace" && e.id === theSlug));
+  attachLogs(steps, await logsForSlug(theSlug));
+  const alerts = (await listAlerts()).filter((a) => a.state !== "resolved" && a.evidence.some((e) => e.kind === "trace" && e.id === theSlug));
   const problem = steps.find((s) => s.state === "failed") ?? steps.find((s) => s.state === "waiting");
   if (problem && alerts.length) problem.evidence = [...alerts.map((a): Evidence => ({ kind: "alert", id: a.id, label: a.title })), ...(problem.evidence ?? [])];
 

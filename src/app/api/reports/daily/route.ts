@@ -10,6 +10,6 @@ export function GET(req: Request) {
   return handle(req, async () => {
     await requireSession(req);
     const date = dateParam(new URL(req.url).searchParams.get("date"), todayIst());
-    return Response.json(dailyReport(date));
+    return Response.json(await dailyReport(date));
   });
 }

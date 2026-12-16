@@ -1,10 +1,10 @@
-// The watch loop, started once per process by instrumentation.ts:
+// The watch loop, started once per process by instrumentation.ts (disabled in STORAGE=postgres / web mode):
 // - every 30 s: pull each backend's ops summary (ops/pull.ts), run the health probes
 //   (probes/probes.ts) and record one health sample per system and for the stack (probes/health.ts);
 // - every 60 s: run the detection rules (detect/engine.ts);
 // - every hour: prune old snapshots, health history, and resolved alerts / incidents over 180 days;
 //   every 5 min: refresh the git history.
-// The latest probe round is kept in memory for the screens.
+// In SENTRY_MODE=web, data comes only from StorageBackend.ingest (POST /api/ingest/heartbeat).
 import type { SystemId } from "@/types/control";
 import { pruneAlerts } from "./alerts";
 import { pruneIncidents } from "./incidents";
@@ -14,10 +14,10 @@ import type { DetectContext } from "./detect/rules";
 import { errorCounts, repeatedErrors } from "./logs";
 import { freshSummary, opsProblem, opsState, pruneOps, pullAllOps, snapshotAt } from "./ops/pull";
 import { OPS_SOURCES, type OpsSource } from "./ops/types";
-import { db } from "./db";
+import { ownerEnvSet } from "./ownerApi";
 import { pruneHealth, recordHealth } from "./probes/health";
 import { backendOf, composeSystems, defaultProbeDeps, runProbes, stackHealth, type ProbeDeps, type ProbeResult, type SystemHealth } from "./probes/probes";
-import { storage, type IngestSnapshot } from "./storage";
+import { storage, storageBackendName, type IngestSnapshot } from "./storage";
 import { ruleThresholds } from "./thresholds";
 import { nowMs } from "./time";
 
@@ -62,8 +62,8 @@ type WebSnapshotView =
   | { kind: "stale"; snap: IngestSnapshot; silentSec: number; reason: string; systems: Record<SystemId, SystemHealth> }
   | { kind: "fresh"; snap: IngestSnapshot };
 
-function webSnapshot(now = nowMs()): WebSnapshotView {
-  const snap = storage().ingest.latestHeartbeat();
+async function webSnapshot(now = nowMs()): Promise<WebSnapshotView> {
+  const snap = await storage().ingest.latestHeartbeat();
   if (!snap) {
     const reason = "No heartbeat received yet";
     return { kind: "missing", reason, systems: composeSystems([], () => reason) };
@@ -78,26 +78,26 @@ function webSnapshot(now = nowMs()): WebSnapshotView {
 }
 
 /** Why a system has no probe data: its backend's problem, or Socia's phase for X. */
-export function noDataReason(id: SystemId, now = nowMs()): string {
+export async function noDataReason(id: SystemId, now = nowMs()): Promise<string> {
   if (sentryMode() === "web") {
-    const w = webSnapshot(now);
+    const w = await webSnapshot(now);
     if (w.kind === "missing" || w.kind === "stale") return w.reason;
   }
   if (id === "x") {
-    const phase = freshSummary("socia", now)?.phase;
+    const phase = (await freshSummary("socia", now))?.phase;
     if (phase === 1) return "Phase 1: posts are marked on X by hand, so there is nothing to watch";
     return "Socia does not report an X check";
   }
   if (id === "postgres") return "Neither backend could be asked about its database";
   const source = backendOf(id);
-  if (source) return opsProblem(source, now) ?? "No check reported for it yet";
+  if (source) return (await opsProblem(source, now)) ?? "No check reported for it yet";
   return "Not measured yet";
 }
 
 /** The latest probe round (null before the first one has run). */
-export function latestProbes(now = nowMs()): { at: number | null; probes: ProbeResult[]; systems: Record<SystemId, SystemHealth> | null } {
+export async function latestProbes(now = nowMs()): Promise<{ at: number | null; probes: ProbeResult[]; systems: Record<SystemId, SystemHealth> | null }> {
   if (sentryMode() === "web") {
-    const w = webSnapshot(now);
+    const w = await webSnapshot(now);
     if (w.kind === "missing") return { at: null, probes: [], systems: w.systems };
     if (w.kind === "stale") return { at: w.snap.receivedAtMs, probes: [], systems: w.systems };
     return { at: w.snap.receivedAtMs, probes: w.snap.probes, systems: w.snap.systems };
@@ -107,9 +107,10 @@ export function latestProbes(now = nowMs()): { at: number | null; probes: ProbeR
 }
 
 /** One probe round: probes → system health → health samples (or read latest ingested snapshot in web mode). */
-export async function probeRound(deps: ProbeDeps = defaultProbeDeps()): Promise<Record<SystemId, SystemHealth>> {
+export async function probeRound(deps?: ProbeDeps): Promise<Record<SystemId, SystemHealth>> {
+  const resolvedDeps = deps ?? (await defaultProbeDeps());
   if (sentryMode() === "web") {
-    const w = webSnapshot(deps.now);
+    const w = await webSnapshot(resolvedDeps.now);
     if (w.kind === "missing") {
       Object.assign(state(), { probeAt: null, probes: [], systems: w.systems });
       return w.systems;
@@ -121,30 +122,34 @@ export async function probeRound(deps: ProbeDeps = defaultProbeDeps()): Promise<
     Object.assign(state(), { probeAt: w.snap.receivedAtMs, probes: w.snap.probes, systems: w.snap.systems });
     return w.snap.systems;
   }
-  const results = await runProbes(deps);
-  const systems = composeSystems(results, (id) => noDataReason(id, deps.now));
-  for (const [id, h] of Object.entries(systems)) recordHealth(id, h.health, h.reason, deps.now);
+  const results = await runProbes(resolvedDeps);
+  const reasons = new Map<SystemId, string>();
+  for (const id of ["samvadia-api", "samvadia-worker", "socia-api", "socia-ingest", "socia-render", "socia-publish", "socia-crons", "website-push", "x-videos", "postgres", "backups", "ftp", "ollama", "assignment-desk", "reporter-portal", "reporter-portal-cloud", "digital-desk", "socia-site", "product-site", "whatsapp", "outlook", "octopus", "x"] as SystemId[]) {
+    reasons.set(id, await noDataReason(id, resolvedDeps.now));
+  }
+  const systems = composeSystems(results, (id) => reasons.get(id) ?? "Not measured yet");
+  for (const [id, h] of Object.entries(systems)) await recordHealth(id, h.health, h.reason, resolvedDeps.now);
   const stack = stackHealth(systems);
-  recordHealth("stack", stack.health, stack.reason, deps.now);
-  Object.assign(state(), { probeAt: deps.now, probes: results, systems });
+  await recordHealth("stack", stack.health, stack.reason, resolvedDeps.now);
+  Object.assign(state(), { probeAt: resolvedDeps.now, probes: results, systems });
   return systems;
 }
 
 const LOG_STALE_MS = 45_000; // about 2 log sync intervals (15 s) plus slack
 
 /** Configured backends whose last good log pull is older than LOG_STALE_MS. */
-export function staleLogSources(now = nowMs()): Set<OpsSource> {
+export async function staleLogSources(now = nowMs()): Promise<Set<OpsSource>> {
   const out = new Set<OpsSource>();
   for (const src of OPS_SOURCES) {
-    if (!opsState(src).configured) continue;
-    const row = db().prepare("SELECT last_ok_ms FROM log_sources WHERE source = ?").get(src) as { last_ok_ms: number | null } | undefined;
-    if (!row?.last_ok_ms || now - row.last_ok_ms > LOG_STALE_MS) out.add(src);
+    if (!ownerEnvSet(src)) continue;
+    const lastOk = await storage().logs.lastLogOkMs(src);
+    if (!lastOk || now - lastOk > LOG_STALE_MS) out.add(src);
   }
   return out;
 }
 
-export function opsFromSnapshot(snap: IngestSnapshot | null, now: number): DetectContext["ops"] {
-  const staleMs = ruleThresholds().opsStaleSec * 1000;
+export async function opsFromSnapshot(snap: IngestSnapshot | null, now: number): Promise<DetectContext["ops"]> {
+  const staleMs = (await ruleThresholds()).opsStaleSec * 1000;
   const ingestMaxMs = ingestStaleMs();
   const ageMs = snap ? Math.max(0, now - snap.receivedAtMs) : 0;
   const collectorSilent = !!snap && ageMs > ingestMaxMs;
@@ -165,16 +170,17 @@ export function opsFromSnapshot(snap: IngestSnapshot | null, now: number): Detec
 }
 
 /** The detection rules' view of now. */
-export function detectionContext(now = nowMs()): DetectContext {
+export async function detectionContext(now = nowMs()): Promise<DetectContext> {
+  const levels = await ruleThresholds();
   if (sentryMode() === "web") {
-    const w = webSnapshot(now);
+    const w = await webSnapshot(now);
     if (w.kind === "missing") {
       return {
         now,
-        levels: ruleThresholds(),
+        levels,
         probes: [],
         systems: w.systems,
-        ops: opsFromSnapshot(null, now),
+        ops: await opsFromSnapshot(null, now),
         errorCounts: () => [],
         repeatedErrors: () => [],
         logsStale: new Set(OPS_SOURCES),
@@ -185,15 +191,15 @@ export function detectionContext(now = nowMs()): DetectContext {
     if (w.kind === "stale") {
       return {
         now,
-        levels: ruleThresholds(),
+        levels,
         probes: [],
         systems: w.systems,
-        ops: opsFromSnapshot(w.snap, now),
+        ops: await opsFromSnapshot(w.snap, now),
         errorCounts: () => [],
         repeatedErrors: () => [],
         logsStale: new Set(OPS_SOURCES),
-        storiesInAt: (t) => {
-          const stored = snapshotAt("samvadia", t);
+        storiesInAt: async (t) => {
+          const stored = await snapshotAt("samvadia", t);
           return stored?.summary ? stored.summary.flow.storiesIn : null;
         },
         collectorSilent: { collectorId: w.snap.collectorId, silentSec: w.silentSec },
@@ -201,33 +207,44 @@ export function detectionContext(now = nowMs()): DetectContext {
     }
     return {
       now,
-      levels: ruleThresholds(),
+      levels,
       probes: w.snap.probes,
       systems: w.snap.systems,
-      ops: opsFromSnapshot(w.snap, now),
+      ops: await opsFromSnapshot(w.snap, now),
       errorCounts,
       repeatedErrors: (from, to, min) => repeatedErrors(from, to, min),
       logsStale: new Set<OpsSource>(),
-      storiesInAt: (t) => {
-        const stored = snapshotAt("samvadia", t);
+      storiesInAt: async (t) => {
+        const stored = await snapshotAt("samvadia", t);
         return stored?.summary ? stored.summary.flow.storiesIn : null;
       },
       collectorSilent: null,
     };
   }
   const s = state();
-  const ops = Object.fromEntries(OPS_SOURCES.map((src) => [src, { configured: opsState(src).configured, summary: freshSummary(src, now), problem: opsProblem(src, now) }])) as DetectContext["ops"];
+  const opsEntries = await Promise.all(
+    OPS_SOURCES.map(async (src) => [src, { configured: (await opsState(src)).configured, summary: await freshSummary(src, now), problem: await opsProblem(src, now) }] as const),
+  );
+  const ops = Object.fromEntries(opsEntries) as DetectContext["ops"];
+  let systems = s.systems;
+  if (!systems) {
+    const reasons = new Map<SystemId, string>();
+    for (const id of Object.keys(composeSystems([], () => "")) as SystemId[]) {
+      reasons.set(id, await noDataReason(id, now));
+    }
+    systems = composeSystems([], (id) => reasons.get(id) ?? "Not measured yet");
+  }
   return {
     now,
-    levels: ruleThresholds(),
+    levels,
     probes: s.probes,
-    systems: s.systems ?? composeSystems([], (id) => noDataReason(id, now)),
+    systems,
     ops,
     errorCounts,
-    repeatedErrors: (from, to, min) => repeatedErrors(from, to, min), // every group: detection needs them all
-    logsStale: staleLogSources(now),
-    storiesInAt: (t) => {
-      const snap = snapshotAt("samvadia", t);
+    repeatedErrors: (from, to, min) => repeatedErrors(from, to, min),
+    logsStale: await staleLogSources(now),
+    storiesInAt: async (t) => {
+      const snap = await snapshotAt("samvadia", t);
       return snap?.summary ? snap.summary.flow.storiesIn : null;
     },
   };
@@ -237,21 +254,21 @@ async function tick(): Promise<void> {
   const s = state();
   s.ticks++;
   if (sentryMode() === "web") {
-    const latest = latestProbes();
+    const latest = await latestProbes();
     Object.assign(s, { probeAt: latest.at, probes: latest.probes, systems: latest.systems });
   } else {
     await pullAllOps();
     await probeRound();
   }
   // Detection every second round (60 s), once a probe round has given it something to look at
-  if (s.ticks % 2 === 1) s.lastDetect = runDetection(detectionContext());
+  if (s.ticks % 2 === 1) s.lastDetect = await runDetection(await detectionContext());
   const now = nowMs();
   if (now - s.lastPrune > 3_600_000) {
     s.lastPrune = now;
-    pruneOps(now);
-    pruneHealth(now);
-    pruneAlerts(now); // resolved alerts and incidents are kept 180 days
-    pruneIncidents(now);
+    await pruneOps(now);
+    await pruneHealth(now);
+    await pruneAlerts(now); // resolved alerts and incidents are kept 180 days
+    await pruneIncidents(now);
   }
   if (now - s.lastChanges > 300_000) {
     s.lastChanges = now;
@@ -271,8 +288,9 @@ export function monitorOnce(): Promise<void> {
   return s.running;
 }
 
-/** Starts the 30 s loop once per process (instrumentation.ts). */
+/** Starts the 30 s loop once per process (instrumentation.ts). Disabled in STORAGE=postgres or web mode. */
 export function startMonitor(): void {
+  if (storageBackendName() === "postgres" || sentryMode() === "web") return;
   const s = state();
   if (s.timer) return;
   s.timer = setInterval(() => void monitorOnce(), TICK_MS);

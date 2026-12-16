@@ -1,5 +1,5 @@
 // Thresholds the team can move, kept in memory and persisted via StorageBackend
-// (thresholds.local.json by default, or Postgres skeleton when STORAGE=postgres):
+// (thresholds.local.json by default, or PostgreSQL when STORAGE=postgres):
 import { badRequest, notFound } from "./http";
 import { addNotification } from "./notifications";
 import { storage } from "./storage";
@@ -101,7 +101,7 @@ interface Saved {
   rules: RuleLevels;
   file: string;
 }
-const g = globalThis as typeof globalThis & { __sentryThresholds?: Saved };
+const g = globalThis as typeof globalThis & { __sentryThresholds?: Saved; __sentryRuleOverrides?: Partial<RuleLevels> };
 
 function valid(id: GaugeId, warnAt: number, dangerAt: number): string | null {
   const { max, direction } = GAUGE_SPECS[id];
@@ -112,13 +112,13 @@ function valid(id: GaugeId, warnAt: number, dangerAt: number): string | null {
   return null;
 }
 
-function load(): Saved {
+async function load(): Promise<Saved> {
   const tStore = storage().thresholds;
   const file = tStore.filePath();
-  if (g.__sentryThresholds?.file === file) return g.__sentryThresholds;
+  if (g.__sentryThresholds?.file === file && storage().kind !== "postgres") return g.__sentryThresholds;
   const levels = Object.fromEntries(GAUGE_IDS.map((id) => [id, { warnAt: GAUGE_SPECS[id].warnAt, dangerAt: GAUGE_SPECS[id].dangerAt }])) as Levels;
   const rules: RuleLevels = { ...RULE_DEFAULTS };
-  const { raw, readable } = tStore.loadRaw();
+  const { raw, readable } = await tStore.loadRaw();
   if (raw) {
     for (const id of GAUGE_IDS) {
       const s = raw[id];
@@ -134,39 +134,46 @@ function load(): Saved {
     if (rules.heartbeatGoneSec <= rules.heartbeatDownSec) rules.heartbeatGoneSec = Math.max(RULE_DEFAULTS.heartbeatGoneSec, rules.heartbeatDownSec + 1);
     if (rules.workEndHour <= rules.workStartHour) Object.assign(rules, { workStartHour: RULE_DEFAULTS.workStartHour, workEndHour: RULE_DEFAULTS.workEndHour });
   }
+  if (g.__sentryRuleOverrides) Object.assign(rules, g.__sentryRuleOverrides);
   const saved = (g.__sentryThresholds = { levels, rules, file });
-  // Write the rule defaults into the file once, so the team can see and change them there
+  // Write the rule defaults into storage once, so the team can see and change them there
   const missing = !raw || !isRecord(raw.rules) || Object.keys(RULE_DEFAULTS).some((k) => !(k in (raw!.rules as Record<string, unknown>)));
-  if (readable && missing) void save(saved).catch((e) => console.error(`[thresholds] could not write thresholds.local.json: ${(e as Error).message}`));
+  if (readable && missing && !g.__sentryRuleOverrides) {
+    try {
+      await save(saved);
+    } catch (e) {
+      console.error(`[thresholds] could not write thresholds: ${(e as Error).message}`);
+    }
+  }
   return saved;
 }
 
-export function thresholds(): Levels {
-  return load().levels;
+export async function thresholds(): Promise<Levels> {
+  return (await load()).levels;
 }
 
-export function ruleThresholds(): RuleLevels {
-  return load().rules;
+export async function ruleThresholds(): Promise<RuleLevels> {
+  return (await load()).rules;
 }
 
-/** For tests: forget what was loaded, so the next read comes from the file (or the defaults). */
+/** For tests: forget what was loaded, so the next read comes from storage (or the defaults). */
 export function resetThresholds(rules?: Partial<RuleLevels>): void {
   g.__sentryThresholds = undefined;
-  if (rules) Object.assign(load().rules, rules);
+  g.__sentryRuleOverrides = rules;
 }
 
 export function isGaugeId(id: string): id is GaugeId {
   return (GAUGE_IDS as string[]).includes(id);
 }
 
-export function parseThresholdPatch(id: string, body: unknown): { warnAt: number; dangerAt: number } {
+export async function parseThresholdPatch(id: string, body: unknown): Promise<{ warnAt: number; dangerAt: number }> {
   if (!isGaugeId(id)) throw notFound(`There is no gauge called "${id}". Gauges: ${GAUGE_IDS.join(", ")}.`);
   if (!isRecord(body)) throw badRequest('Send {"warnAt": 85} and/or {"dangerAt": 95}.');
   for (const k of ["warnAt", "dangerAt"] as const) {
     if (body[k] !== undefined && typeof body[k] !== "number") throw badRequest(`${k} must be a number.`);
   }
   if (body.warnAt === undefined && body.dangerAt === undefined) throw badRequest("Nothing to change. Send warnAt and/or dangerAt.");
-  const cur = thresholds()[id];
+  const cur = (await thresholds())[id];
   const next = { warnAt: (body.warnAt as number | undefined) ?? cur.warnAt, dangerAt: (body.dangerAt as number | undefined) ?? cur.dangerAt };
   const problem = valid(id, next.warnAt, next.dangerAt);
   if (problem) throw badRequest(problem);
@@ -181,7 +188,7 @@ function save(s: Saved): Promise<void> {
 const fmt = (id: GaugeId, n: number) => `${n}${GAUGE_SPECS[id].unit === "%" ? "%" : ` ${GAUGE_SPECS[id].unit}`}`;
 
 export async function setThreshold(id: GaugeId, next: { warnAt: number; dangerAt: number }, actor: string): Promise<void> {
-  const s = load();
+  const s = await load();
   const before = s.levels[id];
   await save({ ...s, levels: { ...s.levels, [id]: next } });
   s.levels[id] = next;
@@ -193,7 +200,7 @@ export async function setThreshold(id: GaugeId, next: { warnAt: number; dangerAt
   ].filter(Boolean);
   if (changes.length) {
     const text = `${actor} set ${changes.join(" and ")}`;
-    recordAction({ at, user: actor, kind: "settings", text });
-    addNotification({ at, kind: "team_change", severity: "info", title: text, body: "Gauge threshold changed", evidence: [] });
+    await recordAction({ at, user: actor, kind: "settings", text });
+    await addNotification({ at, kind: "team_change", severity: "info", title: text, body: "Gauge threshold changed", evidence: [] });
   }
 }

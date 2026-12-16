@@ -1,8 +1,10 @@
 // In-memory store for the audit trail (action log, console sign-ins) and the sign-in throttle.
 // Lives on globalThis so dev hot reloads keep it; the audit trail is persisted via StorageBackend
-// (audit.local.json by default, or Postgres skeleton when STORAGE=postgres).
+// (audit.local.json by default, or PostgreSQL when STORAGE=postgres).
+// When STORAGE=postgres, no background timers or process exit hooks are registered; changes flush immediately.
 import type { Evidence, LoginEvent } from "@/types/control";
-import { storage, type AuditSnapshot } from "./storage";
+import { storage, storageBackendName, type AuditSnapshot } from "./storage";
+import { HIDDEN_USER, MAX_AUDIT_ACTIONS } from "./storage/shared";
 import { nowIso } from "./time";
 
 export { addNotification } from "./notifications";
@@ -42,17 +44,50 @@ interface Store {
 
 const g = globalThis as typeof globalThis & { __sentryStore?: Partial<Store> };
 
+/** Synchronous access to the per-process login throttle map (never touches disk or DB). */
+export function loginFailures(): Store["loginFailures"] {
+  const s = (g.__sentryStore ??= {});
+  return (s.loginFailures ??= new Map());
+}
+
+/** Loads the audit trail from the active StorageBackend if not loaded yet (always refreshes in Postgres mode). */
+export async function ensureStore(): Promise<Store> {
+  const s = (g.__sentryStore ??= {});
+  s.bootedAt ??= Date.now();
+  s.loginFailures = loginFailures();
+  if (!s.actionLog || !s.loginLog || storageBackendName() === "postgres") {
+    const loaded = await storage().audit.loadAudit();
+    if (loaded.broken) auditState().broken = true;
+    if (storageBackendName() === "postgres") {
+      s.actionLog = loaded.snapshot?.actionLog ?? [];
+      s.loginLog = loaded.snapshot?.loginLog ?? [];
+    } else {
+      s.actionLog ??= loaded.snapshot?.actionLog ?? [];
+      s.loginLog ??= loaded.snapshot?.loginLog ?? [];
+      startAuditSaver();
+    }
+  }
+  return s as Store;
+}
+
+/** Synchronous accessor (SQLite/memory fast path; assumes ensureStore() or SQLite loadAuditSync). */
 export function store(): Store {
   const s = (g.__sentryStore ??= {});
   s.bootedAt ??= Date.now();
+  s.loginFailures = loginFailures();
   if (!s.actionLog || !s.loginLog) {
-    const loaded = storage().audit.loadAudit();
-    if (loaded.broken) auditState().broken = true;
-    s.actionLog ??= loaded.snapshot?.actionLog ?? [];
-    s.loginLog ??= loaded.snapshot?.loginLog ?? [];
-    startAuditSaver();
+    const audit = storage().audit;
+    if (audit.loadAuditSync) {
+      const loaded = audit.loadAuditSync();
+      if (loaded.broken) auditState().broken = true;
+      s.actionLog ??= loaded.snapshot?.actionLog ?? [];
+      s.loginLog ??= loaded.snapshot?.loginLog ?? [];
+      startAuditSaver();
+    } else {
+      s.actionLog ??= [];
+      s.loginLog ??= [];
+    }
   }
-  s.loginFailures ??= new Map();
   return s as Store;
 }
 
@@ -61,18 +96,18 @@ export function liveNow(): string {
   return nowIso();
 }
 
-export function recordAction(action: Action): void {
-  const log = store().actionLog;
-  log.push({ ...action, realAt: new Date().toISOString() });
-  if (log.length > MAX_ACTIONS) log.splice(0, log.length - MAX_ACTIONS);
+export async function recordAction(action: Action): Promise<void> {
+  const s = await ensureStore();
+  s.actionLog.push({ ...action, realAt: new Date().toISOString() });
+  if (s.actionLog.length > MAX_AUDIT_ACTIONS) s.actionLog.splice(0, s.actionLog.length - MAX_AUDIT_ACTIONS);
   markAuditDirty();
+  if (storageBackendName() === "postgres") {
+    await saveAudit();
+  }
 }
 
 // ─── Audit persistence ──────────────────────────────────────────────────────
 
-const HIDDEN_USER = "(hidden)"; // same as logins.HIDDEN_USER (logins.ts imports this file)
-
-const MAX_ACTIONS = 20_000;
 export const AUDIT_FILE = () => storage().audit.filePath();
 
 interface AuditState {
@@ -108,32 +143,36 @@ export function saveAudit(): Promise<void> {
       await storage().audit.saveAudit(snap);
     } catch (e) {
       st.dirty = true;
-      console.error(`[audit] saving audit.local.json failed: ${(e as Error).message}`);
+      console.error(`[audit] saving audit failed: ${(e as Error).message}`);
     }
   });
   return st.writing;
 }
 
 function saveAuditNow(): void {
+  if (storageBackendName() === "postgres") return;
   const st = auditState();
   if (!st.dirty) return;
   const snap = auditSnapshot();
   if (snap === null) return;
   try {
-    storage().audit.saveAuditSync(snap);
+    storage().audit.saveAuditSync?.(snap);
     st.dirty = false;
   } catch (e) {
-    console.error(`[audit] saving audit.local.json on exit failed: ${(e as Error).message}`);
+    console.error(`[audit] saving audit on exit failed: ${(e as Error).message}`);
   }
 }
 
 /** Call after any change to the action log or the sign-in log (including edits in place). */
 export function markAuditDirty(): void {
   auditState().dirty = true;
-  saveAuditSoon();
+  if (storageBackendName() !== "postgres") {
+    saveAuditSoon();
+  }
 }
 
 function saveAuditSoon(): void {
+  if (storageBackendName() === "postgres") return;
   const st = auditState();
   if (st.soon) return;
   st.soon = setTimeout(() => {
@@ -144,6 +183,7 @@ function saveAuditSoon(): void {
 }
 
 function startAuditSaver(): void {
+  if (storageBackendName() === "postgres") return;
   const st = auditState();
   if (!st.exitHook) {
     st.exitHook = true;

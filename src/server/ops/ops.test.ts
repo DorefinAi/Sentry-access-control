@@ -95,26 +95,26 @@ await test("a pull stores a snapshot and the day's summary; a failure is stored 
   const ok = fake(() => ({ status: 200, body: summary() }));
   const st = await pull.pullOps("samvadia", ok.f, clock);
   assert.equal(st.error, null);
-  assert.equal(pull.freshSummary("samvadia", clock)?.flow.approved, 30);
-  assert.equal(pull.dailySummary("samvadia", "2026-11-20")?.flow.inFeed, 28);
-  assert.deepEqual(pull.dailySlowest("samvadia", "2026-11-20"), [{ slug: "201126_AJM_FIRE", minutes: 42, stage: "ftp" }]);
+  assert.equal((await pull.freshSummary("samvadia", clock))?.flow.approved, 30);
+  assert.equal((await pull.dailySummary("samvadia", "2026-11-20"))?.flow.inFeed, 28);
+  assert.deepEqual(await pull.dailySlowest("samvadia", "2026-11-20"), [{ slug: "201126_AJM_FIRE", minutes: 42, stage: "ftp" }]);
 
   clock += 30_000;
   const down = fake(() => "down");
   const st2 = await pull.pullOps("samvadia", down.f, clock);
   assert.match(st2.error!, /Could not reach/);
   assert.equal(st2.summary?.flow.approved, 30, "the last good answer is kept...");
-  assert.ok(pull.freshSummary("samvadia", clock), "...and still fresh 30 s later");
-  assert.equal(pull.snapshotAt("samvadia", clock)?.summary, null, "the failed pull is what describes that moment");
-  assert.match(pull.snapshotAt("samvadia", clock)!.error!, /Could not reach/);
-  assert.equal(pull.snapshotAt("samvadia", clock - 30_000)?.summary?.flow.storiesIn, 40);
+  assert.ok(await pull.freshSummary("samvadia", clock), "...and still fresh 30 s later");
+  assert.equal((await pull.snapshotAt("samvadia", clock))?.summary, null, "the failed pull is what describes that moment");
+  assert.match((await pull.snapshotAt("samvadia", clock))!.error!, /Could not reach/);
+  assert.equal((await pull.snapshotAt("samvadia", clock - 30_000))?.summary?.flow.storiesIn, 40);
 });
 
-await test("a summary older than opsStaleSec is not used, and the reason says why", () => {
+await test("a summary older than opsStaleSec is not used, and the reason says why", async () => {
   clock += 200_000;
-  assert.equal(pull.freshSummary("samvadia", clock), null);
-  assert.match(pull.opsProblem("samvadia", clock)!, /Could not reach/);
-  assert.equal(pull.snapshotAt("samvadia", clock), null, "no snapshot within 2 min of that moment");
+  assert.equal(await pull.freshSummary("samvadia", clock), null);
+  assert.match((await pull.opsProblem("samvadia", clock))!, /Could not reach/);
+  assert.equal(await pull.snapshotAt("samvadia", clock), null, "no snapshot within 2 min of that moment");
 });
 
 await test("an unchanged answer extends the last snapshot instead of adding a row", async () => {
@@ -126,8 +126,8 @@ await test("an unchanged answer extends the last snapshot instead of adding a ro
   clock += 30_000;
   await pull.pullOps("samvadia", fake(() => ({ status: 200, body: summary({ generatedAt: "2026-11-20T10:05:00+05:30" }) })).f, clock);
   assert.equal(rows(), before + 1, "one new row after the failure, then extended");
-  assert.equal(pull.snapshotAt("samvadia", clock)?.summary?.flow.storiesIn, 40);
-  assert.ok(pull.snapshotAt("samvadia", clock - 20_000)?.summary, "a moment inside the stretch is covered");
+  assert.equal((await pull.snapshotAt("samvadia", clock))?.summary?.flow.storiesIn, 40);
+  assert.ok((await pull.snapshotAt("samvadia", clock - 20_000))?.summary, "a moment inside the stretch is covered");
 });
 
 await test("a backend without URL and key is not connected, never pulled", async () => {
@@ -137,7 +137,7 @@ await test("a backend without URL and key is not connected, never pulled", async
   const st = await pull.pullOps("socia", f, clock);
   assert.equal(st.configured, false);
   assert.equal(calls.length, 0);
-  assert.match(pull.opsProblem("socia", clock)!, /not connected/);
+  assert.match((await pull.opsProblem("socia", clock))!, /not connected/);
   process.env.SOCIA_OWNER_KEY = saved;
 });
 
@@ -147,10 +147,10 @@ await test("when the day turns over, yesterday's final summary is read once", as
   clock = Date.parse("2026-11-21T00:00:20+05:30");
   await pull.pullOps("samvadia", f, clock);
   assert.deepEqual(calls, ["8000/owner/ops/summary", "8000/owner/ops/summary?date=2026-11-20"]);
-  assert.equal(pull.dailySummary("samvadia", "2026-11-20")?.flow.storiesIn, 55);
+  assert.equal((await pull.dailySummary("samvadia", "2026-11-20"))?.flow.storiesIn, 55);
   // What is stuck now (after midnight) belongs to the new day, not to yesterday's slowest
-  assert.deepEqual(pull.dailySlowest("samvadia", "2026-11-20"), [{ slug: "201126_AJM_FIRE", minutes: 42, stage: "ftp" }]);
-  assert.ok(pull.opsDates().includes("2026-11-21"));
+  assert.deepEqual(await pull.dailySlowest("samvadia", "2026-11-20"), [{ slug: "201126_AJM_FIRE", minutes: 42, stage: "ftp" }]);
+  assert.ok((await pull.opsDates()).includes("2026-11-21"));
 });
 
 await test("a story is joined across both backends by slug, with its log lines as evidence", async () => {
@@ -294,9 +294,9 @@ await test("the logins report says which backend answered, uses true totals, and
   assert.equal(admin.sources.find((s) => s.source === "samvadia")!.state, "unreachable");
 });
 
-await test("repeated failures are found per address in one pass (sliding 10 min window)", () => {
+await test("repeated failures are found per address in one pass (sliding 10 min window)", async () => {
   const ev = (id: string, min: number, ip: string, result: "success" | "bad_password") => ({ id, at: new Date(Date.parse("2026-11-21T10:00:00+05:30") + min * 60_000).toISOString(), app: "digital-desk" as const, user: "u", name: null, role: null, ip, userAgent: "", result });
-  const out = logins.flagEvents([ev("a", 0, "1.1.1.1", "bad_password"), ev("b", 1, "1.1.1.1", "bad_password"), ev("c", 2, "2.2.2.2", "bad_password"), ev("d", 3, "1.1.1.1", "bad_password"), ev("e", 20, "1.1.1.1", "bad_password")]);
+  const out = await logins.flagEvents([ev("a", 0, "1.1.1.1", "bad_password"), ev("b", 1, "1.1.1.1", "bad_password"), ev("c", 2, "2.2.2.2", "bad_password"), ev("d", 3, "1.1.1.1", "bad_password"), ev("e", 20, "1.1.1.1", "bad_password")]);
   const flags = Object.fromEntries(out.map((e) => [e.id, e.flags.includes("repeated_failures")]));
   assert.deepEqual(flags, { a: false, b: false, c: false, d: true, e: false });
 });
@@ -318,7 +318,7 @@ await test("a refused key (401) or a rate limit (429) pauses that backend for op
   const logCalls = fake(() => ({ status: 200, body: { entries: [], next: null } }));
   assert.equal(await sync.pullSource("socia", logCalls.f), 0);
   assert.equal(logCalls.calls.length, 0, "log sync skips the paused backend too");
-  assert.match(sync.sourceStatus().find((x) => x.source === "socia")!.lastError!, /waits until/);
+  assert.match((await sync.sourceStatus()).find((x) => x.source === "socia")!.lastError!, /waits until/);
   // After the pause, it asks again
   clock += 5 * 60_000;
   await pull.pullOps("socia", refused.f, clock);
@@ -349,9 +349,9 @@ await test("a failed pull whose snapshot cannot be stored still returns, and pul
   }
 });
 
-await test("tries without an address are not grouped as repeated failures", () => {
+await test("tries without an address are not grouped as repeated failures", async () => {
   const ev = (id: string, min: number) => ({ id, at: new Date(Date.parse("2026-11-21T11:00:00+05:30") + min * 60_000).toISOString(), app: "digital-desk" as const, user: "u", name: null, role: null, ip: "", userAgent: "", result: "bad_password" as const });
-  const out = logins.flagEvents([ev("x1", 0), ev("x2", 1), ev("x3", 2), ev("x4", 3)]);
+  const out = await logins.flagEvents([ev("x1", 0), ev("x2", 1), ev("x3", 2), ev("x4", 3)]);
   assert.ok(out.every((e) => !e.flags.includes("repeated_failures")));
 });
 

@@ -547,7 +547,7 @@ export async function ingestHeartbeat(req: Request, now = nowMs()) {
   }
   sec.lastCollectorTimes.set(snapshot.collectorId, { tsMs: headerAuth.tsMs, clientAtMs });
 
-  const result = storage().ingest.saveHeartbeat(snapshot);
+  const result = await storage().ingest.saveHeartbeat(snapshot);
 
   return {
     ok: true,

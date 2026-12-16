@@ -116,7 +116,7 @@ try {
     process.env.SENTRY_MODE = "web";
     const t0 = Date.now();
 
-    const latest = monitor.latestProbes(t0);
+    const latest = await monitor.latestProbes(t0);
     assert.equal(latest.at, null);
     assert.deepEqual(latest.probes, []);
     assert.equal(latest.systems?.["samvadia-api"].health, "unknown");
@@ -126,12 +126,12 @@ try {
     assert.equal(round["socia-api"].health, "unknown");
     assert.equal(round["socia-api"].reason, "No heartbeat received yet");
 
-    const ctx = monitor.detectionContext(t0);
+    const ctx = await monitor.detectionContext(t0);
     assert.equal(ctx.systems["samvadia-api"].health, "unknown");
     assert.equal(ctx.systems["samvadia-api"].reason, "No heartbeat received yet");
     assert.equal(ctx.ops.samvadia.problem, "No heartbeat received yet");
 
-    const m = moment.liveMoment(t0);
+    const m = await moment.liveMoment(t0);
     assert.equal(m.systems["samvadia-api"].health, "unknown");
     assert.equal(m.systems["samvadia-api"].reason, "No heartbeat received yet");
 
@@ -382,7 +382,7 @@ try {
       const okRes = await route.POST(makeSignedRequest(payload, { tsMs: now + 200, ip: "10.5.0.1" }));
       assert.equal(okRes.status, 200);
 
-      const latest = storage().ingest.latestHeartbeat()!;
+      const latest = (await storage().ingest.latestHeartbeat())!;
       // Stored times use server clock `now`
       assert.equal(latest.atMs, now);
       assert.equal(latest.receivedAtMs, now);
@@ -390,7 +390,7 @@ try {
       assert.equal(latest.probes[0].at, now + ingest.REPLAY_WINDOW_MS);
       assert.equal(Date.parse(latest.logs[0].at), now - ingest.REPLAY_WINDOW_MS);
       // Real sample at `now` was NOT locked out by the future poison span
-      assert.equal(health.healthAt("samvadia-api", now)?.health, "ok");
+      assert.equal((await health.healthAt("samvadia-api", now))?.health, "ok");
     } finally {
       setClockForTests(null);
     }
@@ -501,7 +501,7 @@ try {
     const body = (await okRes.json()) as { probesCount: number };
     assert.equal(body.probesCount, 200, "probes must be capped at 200");
 
-    const latest = storage().ingest.latestHeartbeat()!;
+    const latest = (await storage().ingest.latestHeartbeat())!;
     assert.equal(latest.systems["samvadia-api"].parts.length, 20, "system parts capped at 20");
     assert.equal(latest.probes[0].label, "Probe[31m 0");
     assert.equal(latest.systems["samvadia-api"].reason, "ok");
@@ -512,15 +512,15 @@ try {
     );
 
     // Local samvadia-9001 is untouched; ingested row is namespaced under ingest:ns-pc-1
-    assert.equal(logs.getLog("samvadia-9001").message, "local original row");
-    const ingestedLog = logs.getLog("ingest:ns-pc-1-samvadia-9001");
+    assert.equal((await logs.getLog("samvadia-9001")).message, "local original row");
+    const ingestedLog = await logs.getLog("ingest:ns-pc-1-samvadia-9001");
     assert.equal(ingestedLog.slug, null, "invalid slug must be dropped");
     assert.equal(ingestedLog.itemId, "good-item_1.2");
     assert.equal(ingestedLog.logger, "jobs");
     assert.deepEqual(ingestedLog.fields, { k: "v" });
     assert.doesNotMatch(ingestedLog.message, /supersecrettoken123456/);
-    assert.equal(logs.getLog("ingest:ns-pc-1-valid-slug-log").slug, "271026_JPR_RAIN-1.0");
-    assert.equal(logs.getLog("ingest:ns-pc-1-valid-slug-log").itemId, null, "invalid itemId must be dropped");
+    assert.equal((await logs.getLog("ingest:ns-pc-1-valid-slug-log")).slug, "271026_JPR_RAIN-1.0");
+    assert.equal((await logs.getLog("ingest:ns-pc-1-valid-slug-log")).itemId, null, "invalid itemId must be dropped");
   });
 
   await test("SENTRY_MODE=web stale snapshot overrides systems to unknown and triggers/resolves collector-silent critical alert", async () => {
@@ -541,35 +541,35 @@ try {
 
     // At t0 + 30s: fresh because receivedAtMs is t0 (ignoring old collector atMs)
     const tFresh = t0 + 30_000;
-    assert.equal(monitor.latestProbes(tFresh).systems?.["samvadia-api"].health, "ok");
-    assert.equal((await monitor.probeRound({ ...monitor.detectionContext(tFresh), now: tFresh } as unknown as Parameters<typeof monitor.probeRound>[0]))["samvadia-api"].health, "ok");
-    assert.equal(moment.liveMoment(tFresh).systems["samvadia-api"].health, "ok");
+    assert.equal((await monitor.latestProbes(tFresh)).systems?.["samvadia-api"].health, "ok");
+    assert.equal((await monitor.probeRound({ ...(await monitor.detectionContext(tFresh)), now: tFresh } as unknown as Parameters<typeof monitor.probeRound>[0]))["samvadia-api"].health, "ok");
+    assert.equal((await moment.liveMoment(tFresh)).systems["samvadia-api"].health, "ok");
 
     // At t0 + 120s (> 90s): all 4 paths override every system to unknown with "Office collector silent for 120 s"
     const tStale = t0 + 120_000;
-    const lp = monitor.latestProbes(tStale);
+    const lp = await monitor.latestProbes(tStale);
     assert.equal(lp.systems?.["samvadia-api"].health, "unknown");
     assert.equal(lp.systems?.["samvadia-api"].reason, "Office collector silent for 120 s");
     assert.equal(lp.systems?.["socia-api"].health, "unknown");
     assert.equal(lp.systems?.["socia-api"].reason, "Office collector silent for 120 s");
     assert.deepEqual(lp.probes, []);
 
-    const roundStale = await monitor.probeRound({ ...monitor.detectionContext(tStale), now: tStale } as unknown as Parameters<typeof monitor.probeRound>[0]);
+    const roundStale = await monitor.probeRound({ ...(await monitor.detectionContext(tStale)), now: tStale } as unknown as Parameters<typeof monitor.probeRound>[0]);
     assert.equal(roundStale["samvadia-api"].health, "unknown");
     assert.equal(roundStale["samvadia-api"].reason, "Office collector silent for 120 s");
 
-    const ctxStale = monitor.detectionContext(tStale);
+    const ctxStale = await monitor.detectionContext(tStale);
     assert.equal(ctxStale.systems["samvadia-api"].health, "unknown");
     assert.equal(ctxStale.systems["samvadia-api"].reason, "Office collector silent for 120 s");
 
-    const mStale = moment.liveMoment(tStale);
+    const mStale = await moment.liveMoment(tStale);
     assert.equal(mStale.systems["samvadia-api"].health, "unknown");
     assert.equal(mStale.systems["samvadia-api"].reason, "Office collector silent for 120 s");
 
     // Detection raises critical alert for silent collector
-    const fired = runDetection(ctxStale).fired;
+    const fired = (await runDetection(ctxStale)).fired;
     assert.equal(fired.length, 1);
-    const silentAlert = alerts.getAlert(fired[0]);
+    const silentAlert = await alerts.getAlert(fired[0]);
     assert.equal(silentAlert.ruleId, "collector-silent");
     assert.equal(silentAlert.severity, "critical");
     assert.match(silentAlert.title, /Office collector silent for 120 s/);
@@ -581,14 +581,14 @@ try {
       makeSignedRequest(makeSamplePayload(tResume, { collectorId: "stale-test-pc" }), { tsMs: tResume, ip: "10.7.0.1" }),
     );
     assert.equal(resumeRes.status, 200);
-    assert.equal(monitor.latestProbes(tResume).systems?.["samvadia-api"].health, "ok");
+    assert.equal((await monitor.latestProbes(tResume)).systems?.["samvadia-api"].health, "ok");
 
-    runDetection(monitor.detectionContext(tResume));
-    runDetection(monitor.detectionContext(tResume + 60_000));
+    await runDetection(await monitor.detectionContext(tResume));
+    await runDetection(await monitor.detectionContext(tResume + 60_000));
     // Still within 90s of tResume at +60s; send another or check at +80s for 3rd clear round
-    const det3 = runDetection(monitor.detectionContext(tResume + 80_000));
+    const det3 = await runDetection(await monitor.detectionContext(tResume + 80_000));
     assert.ok(det3.resolved.includes(silentAlert.id), "collector-silent alert must auto-resolve when heartbeats resume");
-    assert.equal(alerts.getAlert(silentAlert.id).state, "resolved");
+    assert.equal((await alerts.getAlert(silentAlert.id)).state, "resolved");
   });
 
   await test("collector enforces https (except localhost/loopback), redirect: error, and retry behavior", async () => {

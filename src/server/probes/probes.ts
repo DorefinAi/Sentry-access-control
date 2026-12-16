@@ -447,14 +447,15 @@ function backendUrl(source: OpsSource): string | null {
   }
 }
 
-export function defaultProbeDeps(now = nowMs()): ProbeDeps {
-  const ops = Object.fromEntries(
-    OPS_SOURCES.map((s) => [s, { configured: opsState(s).configured, summary: freshSummary(s, now), problem: opsProblem(s, now) }]),
-  ) as ProbeDeps["ops"];
+export async function defaultProbeDeps(now = nowMs()): Promise<ProbeDeps> {
+  const opsEntries = await Promise.all(
+    OPS_SOURCES.map(async (s) => [s, { configured: (await opsState(s)).configured, summary: await freshSummary(s, now), problem: await opsProblem(s, now) }] as const),
+  );
+  const ops = Object.fromEntries(opsEntries) as ProbeDeps["ops"];
   return {
     now,
     fetchImpl: globalThis.fetch,
-    levels: ruleThresholds(),
+    levels: await ruleThresholds(),
     ops,
     backendUrl,
     scQuery,

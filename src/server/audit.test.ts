@@ -56,7 +56,7 @@ await test("actions saved on an earlier day do not count as today's", async () =
   );
   restart();
   st.store();
-  st.recordAction({ at: st.liveNow(), user: "ada", kind: "ack", text: "Acked ALR-2 this run" });
+  await st.recordAction({ at: st.liveNow(), user: "ada", kind: "ack", text: "Acked ALR-2 this run" });
   const now = Math.floor(Date.now() / 1000);
   const profile = await session.buildProfile({ u: "ada", r: "admin", iat: now, exp: now + 3600 } as Parameters<typeof session.buildProfile>[0], null);
   assert.equal(profile.actionsToday.acked, 1, "only this run's ack");
@@ -101,7 +101,7 @@ await test("an invalid audit file is never saved over", async () => {
   writeFileSync(st.AUDIT_FILE(), "{ not json");
   restart();
   st.store();
-  st.recordAction({ at: st.liveNow(), user: "ada", kind: "note", text: "after a bad file" });
+  await st.recordAction({ at: st.liveNow(), user: "ada", kind: "note", text: "after a bad file" });
   await st.saveAudit();
   assert.equal(readFileSync(st.AUDIT_FILE(), "utf8"), "{ not json", "left as it was");
 });

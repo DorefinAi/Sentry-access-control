@@ -10,7 +10,7 @@ export function GET(req: Request) {
   return handle(req, async () => {
     const { session, user } = await requireCurrent(req);
     const all = new URL(req.url).searchParams.get("all") === "1";
-    return Response.json(listNotifications(session.u, all ? null : preferencesOf(user.prefs).notify.kinds));
+    return Response.json(await listNotifications(session.u, all ? null : preferencesOf(user.prefs).notify.kinds));
   });
 }
 
@@ -18,6 +18,7 @@ export function PATCH(req: Request) {
   return handle(req, async () => {
     // Read state is per person, so every signed-in role (viewers too) may mark its own notifications read
     const { session, user } = await requireCurrent(req);
-    return Response.json(markNotifications(parseNotificationPatch(await readJson(req)), session.u, preferencesOf(user.prefs).notify.kinds));
+    const patch = await parseNotificationPatch(await readJson(req));
+    return Response.json(await markNotifications(patch, session.u, preferencesOf(user.prefs).notify.kinds));
   });
 }
