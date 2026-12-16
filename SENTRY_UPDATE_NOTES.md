@@ -225,3 +225,47 @@ All checks ran after the final code edit:
 - `npm run lint`: passed (0 errors, 0 warnings)
 - `npm run build`: passed (Next.js 16.2.4 Turbopack production build)
 - All 16 test files (`node --no-warnings --import ./scripts/test-resolve.mjs <file>`): passed (`TOTAL FILES: 16 FAILED: 0`), including `src/server/ingest.test.ts` (9 passed), `src/server/guards.test.ts` (6 passed), and `src/server/changes.test.ts` (4 passed).
+
+
+---
+
+## Phase 6 — PostgreSQL Storage & Vercel Serverless Deployment
+
+- **Async `StorageBackend` contract** (`src/server/storage/types.ts`, `src/server/storage/shared.ts`, `src/server/storage/index.ts`):
+  - Expanded `StorageBackend` with async stores covering the entire persistence contract: `users`, `sessions`, `audit`, `thresholds`, `ingest`, `alerts`, `incidents`, `notifications`, `health`, `logs`, `ops`, and `loginIps` (plus `init()` and `close()`).
+  - Extracted shared pure validation/retention/shaping helpers into `src/server/storage/shared.ts` so `sqliteJson.ts` and `postgres.ts` behave identically.
+- **Full PostgreSQL backend (`STORAGE=postgres`)** (`src/server/storage/postgres.ts`):
+  - Uses `pg` (`Pool` with `max: 3`, `idleTimeoutMillis: 10_000`, `allowExitOnIdle: true`) reading `DATABASE_URL` from env, requiring SSL (`rejectUnauthorized: false`) for non-localhost hosts and disabling SSL for `localhost` / `127.0.0.1` / `::1` / `sslmode=disable`.
+  - Runs idempotent schema migration (`applyPostgresSchema`) on first use with `CREATE TABLE IF NOT EXISTS`, `POSTGRES_SCHEMA`, and `schema_version` tracking (`CURRENT_SCHEMA_VERSION = 2`).
+  - Implements every store with parameterized `$1, $2, ...` queries, `BEGIN`/`COMMIT`/`ROLLBACK` transactions where SQLite uses them, and matching retention caps (`ingest_heartbeats` 100 rows, `logs` 30 days, `ops_snapshots` 2 days, `ops_daily` 400 days, `health_spans` 35 days, resolved `alerts`/`incidents` 180 days, `notifications` 5,000 rows, `sentry_audit_actions` 20,000 rows, `sentry_audit_logins` 5,000 rows).
+  - Also fixed `errorsPerBucket` in `src/server/storage/sqliteJson.ts` to accumulate (`+=`) instead of overwriting bucket counts when `node:sqlite` performs floating-point division on `INTEGER` epoch-ms expressions.
+- **Serverless / web-mode hardening** (`src/instrumentation.ts`, `src/server/monitor.ts`, `src/server/logSync.ts`, `src/server/store.ts`, `src/server/*.ts`, `src/app/api/**/*.ts`):
+  - Disabled background `setInterval` timers and `process.on("exit")` hooks in `instrumentation.ts`, `startMonitor()`, `startLogSync()`, and `store.ts` when `STORAGE=postgres` (and `SENTRY_MODE=web`); `store.ts` flushes audit changes directly in Postgres mode without local files.
+  - Adapted all server domain modules, API route handlers, `scripts/collector.mjs`, and `scripts/live-check.mts` to `await` async storage methods.
+- **Migration, import, and Vercel deployment** (`scripts/migrate-postgres.mjs`, `scripts/import-local-to-postgres.mjs`, `vercel.json`, `DEPLOY.md`):
+  - Added `scripts/migrate-postgres.mjs` to apply the schema idempotently to `DATABASE_URL`.
+  - Added `scripts/import-local-to-postgres.mjs` to copy `users.local.json` (preserving `scrypt$` password hashes), `thresholds.local.json`, and `audit.local.json` into Postgres with `--dry-run` support and without printing password hashes or credentials.
+  - Added `vercel.json` (`framework: "nextjs"`, `maxDuration: 30` for API routes) and `DEPLOY.md` documenting all required environment variables, deployment steps, and office collector setup.
+- **Storage contract tests** (`src/server/storage/storage.test.ts`):
+  - Runs the full storage contract suite against both `createSqliteJsonStorage()` and `createPostgresStorage()` backed by an in-process `pg-mem` pool (`15 passed`), plus tests for SSL/pool sizing, zero local files/timers in `STORAGE=postgres`, idempotent `schema_version` migration, `import-local-to-postgres.mjs` (`--dry-run` and real import without printing hashes), and end-to-end `SENTRY_MODE=web` + `STORAGE=postgres` ingest-to-overview-to-detection.
+
+### Verification Results (Post-Phase 6 Edits)
+- `npm run typecheck`: passed (0 errors)
+- `npm run lint`: passed (0 errors, 0 warnings)
+- `npm run build`: passed (Next.js 16.2.4 Turbopack production build)
+- All 16 test files (`node --no-warnings --import ./scripts/test-resolve.mjs <file>`): passed (`TOTAL: 16 FAILED: 0`), including `src/server/storage/storage.test.ts` (15 passed).
+
+---
+
+## Schema isolation
+
+- **Dedicated Postgres schema (`SENTRY_PG_SCHEMA`, default `sentry`)** (`src/server/storage/postgres.ts`):
+  - Validates schema names against `/^[a-z_][a-z0-9_]{0,40}$/` (rejecting `public`, `information_schema`, and `pg_*`) via `resolvePgSchema()` and double-quote escapes identifiers with `quotePgIdent()`.
+  - `buildPostgresSchema()` / `POSTGRES_SCHEMA` and `applyPostgresSchema()` (`CURRENT_SCHEMA_VERSION = 3`) run `CREATE SCHEMA IF NOT EXISTS`, create all 15 Sentry tables, indexes, foreign keys, and `schema_version` strictly inside the Sentry schema, and schema-qualify every SQL query across all 12 Postgres stores (`users`, `sessions`, `audit`, `thresholds`, `health`, `ingest`, `alerts`, `incidents`, `notifications`, `logs`, `ops`, `loginIps`) without touching `public`.
+  - Every pooled connection sets `search_path` exclusively to the Sentry schema via `onConnect` (`SET search_path TO "<schema>"`), transactions enforce `SET LOCAL search_path TO "<schema>"`, and `buildPgPoolConfig()` / `isTransactionPoolerUrl()` handle Supabase's port-`6543` transaction pooler (`?pgbouncer=true` / `?prepare=false` / `SENTRY_PG_PREPARED_STATEMENTS=false`) by avoiding startup `options` and never using named prepared statements.
+  - `applyPostgresSchema()` executes an idempotent `REVOKE ALL ON SCHEMA` and `REVOKE ALL ON ALL TABLES IN SCHEMA` block (`buildPostgresRevokeSql`) for `anon`, `authenticated`, and `PUBLIC`, guarded by `pg_catalog.pg_roles` checks and `insufficient_privilege`/`undefined_object` handlers so it skips silently when those roles or PL/pgSQL are unavailable (e.g., under `pg-mem` or restricted app roles).
+- **Scripts & Deployment Docs** (`scripts/migrate-postgres.mjs`, `scripts/import-local-to-postgres.mjs`, `DEPLOY.md`):
+  - Updated `migrate-postgres.mjs` and `import-local-to-postgres.mjs` to validate and target `SENTRY_PG_SCHEMA` (or `--schema <name>`), qualifying all table references and setting `SET LOCAL search_path`.
+  - Updated `DEPLOY.md` for sharing the existing Reporter Portal Supabase project with a dedicated `sentry_app` role (`USAGE` + `ALL` on schema `sentry` only), using the direct port-`5432` URL for the one-time migration and the pooled port-`6543` transaction-mode URL for `DATABASE_URL` on Vercel.
+- **Tests** (`src/server/storage/storage.test.ts`):
+  - Verified all 16 tables are created in `sentry` (and custom schemas) with zero tables in `public`, `search_path` is set on `onConnect` and `withTx`, transaction pooler config disables named prepared statements, `REVOKE` block runs idempotently and skips silently when roles/privileges/PL/pgSQL are absent, and invalid schema names are rejected across `resolvePgSchema`, pool/storage constructors, and migration/import scripts.
