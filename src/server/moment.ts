@@ -7,11 +7,12 @@ import { SYSTEM_LABEL } from "@/types/people";
 import { alertsAt, listAlerts } from "./alerts";
 import { badRequest, conflict } from "./http";
 import { incidentRecords, incidentsAt, type IncidentRecord } from "./incidents";
-import { latestProbes, noDataReason } from "./monitor";
+import { latestProbes, noDataReason, opsFromSnapshot, sentryMode } from "./monitor";
 import { firstSnapshotSince, freshSummary, opsProblem, opsState, snapshotAt } from "./ops/pull";
 import { OPS_SOURCES, type OpsSource, type OpsSummary } from "./ops/types";
 import { firstSampleSince, healthAt } from "./probes/health";
 import { composeSystems, type ProbeResult, type SystemHealth } from "./probes/probes";
+import { storage } from "./storage";
 import { SYSTEM_IDS } from "./catalog";
 import { dayStartMs, hhmm, ist, nowMs, todayIst } from "./time";
 
@@ -34,6 +35,23 @@ export interface Moment {
 }
 
 export function liveMoment(now = nowMs()): Moment {
+  if (sentryMode() === "web") {
+    const snap = storage().ingest.latestHeartbeat();
+    const latest = latestProbes(now);
+    const ops = opsFromSnapshot(snap, now);
+    const systems = latest.systems ?? composeSystems([], () => "No heartbeat received yet");
+    return {
+      atMs: now,
+      at: ist(now),
+      asOf: latest.at !== null ? ist(latest.at) : ist(now),
+      replay: false,
+      alerts: listAlerts(),
+      incidents: incidentRecords(),
+      ops,
+      systems,
+      probes: latest.probes,
+    };
+  }
   const ops = Object.fromEntries(OPS_SOURCES.map((s) => [s, { configured: opsState(s).configured, summary: freshSummary(s, now), problem: opsProblem(s, now) }])) as Moment["ops"];
   const latest = latestProbes();
   const systems = latest.systems ?? composeSystems([], (id) => (opsProblem("samvadia", now) || opsProblem("socia", now) ? noDataReason(id, now) : "Waiting for the first probe round"));

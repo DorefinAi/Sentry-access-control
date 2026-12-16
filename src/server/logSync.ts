@@ -8,6 +8,7 @@ import { noteRefusal, pausedFor } from "./backoff";
 import { db, transaction } from "./db";
 import { NotConnected, ownerConfig, ownerEnvSet, ownerFetch } from "./ownerApi";
 import { redactFields, redactText } from "./redact";
+import { storage } from "./storage";
 import { isRecord } from "./validate";
 
 export const LOG_SOURCES: PeopleSystem[] = ["samvadia", "socia"];
@@ -23,8 +24,11 @@ const ALLOWED: Record<PeopleSystem, SystemId[]> = {
   socia: ["socia-api", "socia-ingest", "socia-render", "socia-publish", "socia-crons"],
 };
 
-/** A backend is configured (URL and key set), so new lines come in. */
+/** A backend is configured (URL and key set), or web mode has received an ingested heartbeat. */
 export function logsLive(): boolean {
+  if (process.env.SENTRY_MODE?.trim().toLowerCase() === "web") {
+    return storage().ingest.latestHeartbeat() !== null;
+  }
   return LOG_SOURCES.some(ownerEnvSet);
 }
 
@@ -193,6 +197,7 @@ const g = globalThis as typeof globalThis & { __sentryLogSync?: { timer: ReturnT
 
 /** One pull of every configured backend; overlapping calls share the run in progress. */
 export function syncAll(): Promise<void> {
+  if (process.env.SENTRY_MODE?.trim().toLowerCase() === "web") return Promise.resolve();
   const state = (g.__sentryLogSync ??= { timer: undefined as unknown as ReturnType<typeof setInterval>, running: null, lastPrune: 0 });
   if (state.running) return state.running;
   state.running = (async () => {

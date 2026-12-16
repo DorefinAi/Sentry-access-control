@@ -320,8 +320,13 @@ export function recentLogs(system: SystemId, limit = 50): LogEntry[] {
 }
 
 export function getLog(id: string): LogEntry {
+  let row: DbRow | undefined;
   const m = /^(samvadia|socia)-(\d{1,19})$/.exec(id);
-  const row = m ? (db().prepare(`SELECT ${COLUMNS} FROM logs WHERE source = ? AND src_id = ?`).get(m[1], m[2]) as DbRow | undefined) : undefined;
+  if (m) {
+    row = db().prepare(`SELECT ${COLUMNS} FROM logs WHERE source = ? AND src_id = ?`).get(m[1], m[2]) as DbRow | undefined;
+  } else if (id.startsWith("ingest:")) {
+    row = db().prepare(`SELECT ${COLUMNS} FROM logs WHERE source LIKE 'ingest:%' AND (source || '-' || src_id) = ?`).get(id) as DbRow | undefined;
+  }
   if (!row) throw notFound(`No log line with id ${id}.`);
   return toEntry(row);
 }

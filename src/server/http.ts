@@ -4,10 +4,12 @@ import type { ApiError } from "@/types/control";
 export class HttpError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message: string) {
+  readonly headers?: Record<string, string>;
+  constructor(status: number, code: string, message: string, headers?: Record<string, string>) {
     super(message);
     this.status = status;
     this.code = code;
+    if (headers) this.headers = headers;
   }
 }
 
@@ -18,7 +20,7 @@ export const conflict = (message: string) => new HttpError(409, "conflict", mess
 export function errorResponse(err: unknown): Response {
   if (err instanceof HttpError) {
     const body: ApiError = { error: err.code, message: err.message };
-    return Response.json(body, { status: err.status });
+    return Response.json(body, { status: err.status, headers: err.headers });
   }
   console.error("[api] unexpected error", err);
   const body: ApiError = { error: "internal", message: "Something went wrong on our side. Check the server log." };
@@ -33,9 +35,13 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
  * taking `req` makes the check impossible to forget. Session checks stay explicit in each route
  * (requireSession / requireRole); route-guards.test.ts fails if a route has none.
  */
-export async function handle(req: Request, fn: () => Response | Promise<Response>): Promise<Response> {
+export async function handle(
+  req: Request,
+  fn: () => Response | Promise<Response>,
+  opts?: { allowIngest?: boolean },
+): Promise<Response> {
   try {
-    if (!SAFE_METHODS.has(req.method.toUpperCase())) {
+    if (!opts?.allowIngest && !SAFE_METHODS.has(req.method.toUpperCase())) {
       const refused = crossSiteWrite(req);
       if (refused) throw refused;
     }

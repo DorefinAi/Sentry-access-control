@@ -36,8 +36,10 @@ function routeFiles(d: string): string[] {
     return statSync(p).isDirectory() ? routeFiles(p) : n === "route.ts" ? [p] : [];
   });
 }
-// Sign-in and sign-out are the only routes open without a session
+// Sign-in and sign-out are the only routes open without a session;
+// ingest/heartbeat is authenticated via HMAC-SHA256 signature + replay window.
 const PUBLIC = new Set(["auth/login", "auth/logout"]);
+const SIGNED_INGEST = new Set(["ingest/heartbeat"]);
 
 await test("every API route checks the session inside each handler and passes req to handle()", () => {
   const files = routeFiles(API);
@@ -51,10 +53,47 @@ await test("every API route checks the session inside each handler and passes re
     for (const h of handlers) {
       const name = /function (\w+)/.exec(h)![1];
       if (!/\bhandle\(req,/.test(h)) problems.push(`${rel} ${name}: not wrapped in handle(req, …)`);
-      if (!PUBLIC.has(rel) && !/await require(Session|Current|Role)\(req\b/.test(h)) problems.push(`${rel} ${name}: no session check`);
+      if (SIGNED_INGEST.has(rel)) {
+        if (!/await ingestHeartbeat\(req\b/.test(h)) problems.push(`${rel} ${name}: no HMAC signature check`);
+      } else if (!PUBLIC.has(rel) && !/await require(Session|Current|Role)\(req\b/.test(h)) {
+        problems.push(`${rel} ${name}: no session check`);
+      }
     }
   }
   assert.deepEqual(problems, []);
+});
+
+await test("ingest handler runs verifyIngestSignature before JSON.parse and storage", async () => {
+  const ingestSrc = readFileSync(fileURLToPath(new URL("./ingest.ts", import.meta.url)), "utf8");
+  const fnIdx = ingestSrc.indexOf("export async function ingestHeartbeat");
+  assert.ok(fnIdx >= 0, "ingestHeartbeat function must exist");
+  const body = ingestSrc.slice(fnIdx);
+  const sigIdx = body.indexOf("verifyIngestSignature(");
+  const parseIdx = body.indexOf("JSON.parse(");
+  const saveIdx = body.indexOf("saveHeartbeat(");
+  assert.ok(sigIdx > 0 && parseIdx > 0 && saveIdx > 0, "expected verifyIngestSignature, JSON.parse, and saveHeartbeat in ingestHeartbeat");
+  assert.ok(sigIdx < parseIdx, "verifyIngestSignature must run before JSON.parse");
+  assert.ok(sigIdx < saveIdx, "verifyIngestSignature must run before storage write");
+
+  const prevSecret = process.env.INGEST_SECRET;
+  process.env.INGEST_SECRET = "guards-test-ingest-secret-0123456789";
+  try {
+    const ingestRoute = await load<typeof import("../app/api/ingest/heartbeat/route")>("../app/api/ingest/heartbeat/route.ts");
+    const badReq = new Request("http://localhost:3005/api/ingest/heartbeat", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-sentry-timestamp": String(Date.now()),
+        "x-sentry-signature": "0".repeat(64),
+      },
+      body: "{not valid json",
+    });
+    const res = await ingestRoute.POST(badReq);
+    assert.equal(res.status, 401, "invalid signature with malformed JSON must return 401, not 400");
+  } finally {
+    if (prevSecret === undefined) delete process.env.INGEST_SECRET;
+    else process.env.INGEST_SECRET = prevSecret;
+  }
 });
 
 const BASE = "http://localhost:3005";

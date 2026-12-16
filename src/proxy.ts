@@ -9,10 +9,12 @@ import { crossSiteWrite, errorResponse } from "@/server/http";
 import { checkToken } from "@/server/liveSessions";
 
 const PUBLIC_PATHS = new Set(["/login", "/api/auth/login", "/api/auth/logout"]);
+const SIGNED_INGEST_PATHS = new Set(["/api/ingest/heartbeat"]);
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  if (SIGNED_INGEST_PATHS.has(pathname)) return NextResponse.next();
   if (!SAFE_METHODS.has(request.method)) {
     const refused = crossSiteWrite(request);
     if (refused) return errorResponse(refused);
