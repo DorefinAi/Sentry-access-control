@@ -1,10 +1,8 @@
 // In-memory store for the audit trail (action log, console sign-ins) and the sign-in throttle.
-// Lives on globalThis so dev hot reloads keep it; the audit trail is saved to audit.local.json.
-// Alerts, incidents and notifications live in sentry.local.db (alerts.ts, incidents.ts, notifications.ts).
+// Lives on globalThis so dev hot reloads keep it; the audit trail is persisted via StorageBackend
+// (audit.local.json by default, or Postgres skeleton when STORAGE=postgres).
 import type { Evidence, LoginEvent } from "@/types/control";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { rename, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { storage, type AuditSnapshot } from "./storage";
 import { nowIso } from "./time";
 
 export { addNotification } from "./notifications";
@@ -44,15 +42,14 @@ interface Store {
 
 const g = globalThis as typeof globalThis & { __sentryStore?: Partial<Store> };
 
-// Fields are filled one by one so a store created by an older build (kept across a hot reload)
-// picks up new ones instead of breaking.
 export function store(): Store {
   const s = (g.__sentryStore ??= {});
   s.bootedAt ??= Date.now();
   if (!s.actionLog || !s.loginLog) {
-    const saved = loadAudit();
-    s.actionLog ??= saved?.actionLog ?? [];
-    s.loginLog ??= saved?.loginLog ?? [];
+    const loaded = storage().audit.loadAudit();
+    if (loaded.broken) auditState().broken = true;
+    s.actionLog ??= loaded.snapshot?.actionLog ?? [];
+    s.loginLog ??= loaded.snapshot?.loginLog ?? [];
     startAuditSaver();
   }
   s.loginFailures ??= new Map();
@@ -71,44 +68,12 @@ export function recordAction(action: Action): void {
   markAuditDirty();
 }
 
-// ─── Audit file ─────────────────────────────────────────────────────────────
-// The action log (who changed what: team, People, alerts, incidents, settings) and the sign-in log
-// are saved to audit.local.json (gitignored) so a restart keeps them. Every change calls
-// markAuditDirty(): saved a second later, checked again every 10 s, and written synchronously when
-// the process exits. Written atomically (temp file + rename), one write at a time. Failed sign-in
-// usernames (often a password typed into the wrong box) are hidden on disk; memory keeps them.
+// ─── Audit persistence ──────────────────────────────────────────────────────
 
 const HIDDEN_USER = "(hidden)"; // same as logins.HIDDEN_USER (logins.ts imports this file)
 
 const MAX_ACTIONS = 20_000;
-export const AUDIT_FILE = () => path.join(process.cwd(), "audit.local.json");
-
-interface AuditFile {
-  version: 1;
-  actionLog: Action[];
-  loginLog: ConsoleLogin[];
-}
-
-function loadAudit(): AuditFile | null {
-  let raw: string;
-  try {
-    raw = readFileSync(AUDIT_FILE(), "utf8");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") console.error(`[audit] audit.local.json could not be read (${(e as NodeJS.ErrnoException).code}); starting empty and not saving over it.`);
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") auditState().broken = true;
-    return null;
-  }
-  try {
-    const v = JSON.parse(raw) as Partial<AuditFile>;
-    if (!Array.isArray(v.actionLog) || !Array.isArray(v.loginLog)) throw new Error("not an audit file");
-    return { version: 1, actionLog: v.actionLog, loginLog: v.loginLog };
-  } catch {
-    // Keep the bad file for a person to look at; never overwrite it with an empty log
-    console.error("[audit] audit.local.json is not valid; starting empty and not saving over it. Move the file away to start a new one.");
-    auditState().broken = true;
-    return null;
-  }
-}
+export const AUDIT_FILE = () => storage().audit.filePath();
 
 interface AuditState {
   dirty: boolean;
@@ -124,27 +89,23 @@ function auditState(): AuditState {
   return (a.__sentryAudit ??= { dirty: false, writing: Promise.resolve(), soon: null, timer: null, broken: false, exitHook: false });
 }
 
-/** The file's text, or null when there is nothing to save (or it must not be saved over). */
-function auditText(): string | null {
+function auditSnapshot(): AuditSnapshot | null {
   const s = g.__sentryStore;
   if (auditState().broken || !s?.actionLog || !s.loginLog) return null;
   const loginLog = s.loginLog.map((l) => (l.result === "success" ? l : { ...l, user: HIDDEN_USER }));
-  const body: AuditFile = { version: 1, actionLog: s.actionLog, loginLog };
-  return JSON.stringify(body);
+  return { version: 1, actionLog: s.actionLog, loginLog };
 }
 
-/** Writes the audit file if anything changed since the last write. */
+/** Writes the audit store if anything changed since the last write. */
 export function saveAudit(): Promise<void> {
   const st = auditState();
   st.writing = st.writing.then(async () => {
     if (!st.dirty) return;
-    st.dirty = false; // a change during the write marks it again
-    const text = auditText();
-    if (text === null) return;
-    const file = AUDIT_FILE();
+    st.dirty = false;
+    const snap = auditSnapshot();
+    if (snap === null) return;
     try {
-      await writeFile(`${file}.tmp`, text, { mode: 0o600 });
-      await rename(`${file}.tmp`, file);
+      await storage().audit.saveAudit(snap);
     } catch (e) {
       st.dirty = true;
       console.error(`[audit] saving audit.local.json failed: ${(e as Error).message}`);
@@ -153,16 +114,13 @@ export function saveAudit(): Promise<void> {
   return st.writing;
 }
 
-// Last chance on process.exit (Next calls it on Ctrl+C / SIGTERM): a synchronous write.
 function saveAuditNow(): void {
   const st = auditState();
   if (!st.dirty) return;
-  const text = auditText();
-  if (text === null) return;
-  const file = AUDIT_FILE();
+  const snap = auditSnapshot();
+  if (snap === null) return;
   try {
-    writeFileSync(`${file}.tmp`, text, { mode: 0o600 });
-    renameSync(`${file}.tmp`, file);
+    storage().audit.saveAuditSync(snap);
     st.dirty = false;
   } catch (e) {
     console.error(`[audit] saving audit.local.json on exit failed: ${(e as Error).message}`);
