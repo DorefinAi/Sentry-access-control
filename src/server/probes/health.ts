@@ -32,7 +32,10 @@ const toSpan = (r: Row): Span => ({ id: r.id, target: r.target, health: r.health
 
 /** Records one sample: stretches the open span, or starts a new one when the health changed. */
 export function recordHealth(target: string, health: Health, reason: string, at = nowMs()): void {
-  const last = db().prepare("SELECT id, target, health, reason, from_ms, to_ms FROM health_spans WHERE target = ? ORDER BY to_ms DESC, id DESC LIMIT 1").get(target) as Row | undefined;
+  const ceiling = Math.max(at, nowMs());
+  const last = db()
+    .prepare("SELECT id, target, health, reason, from_ms, to_ms FROM health_spans WHERE target = ? AND to_ms <= ? ORDER BY to_ms DESC, id DESC LIMIT 1")
+    .get(target, ceiling) as Row | undefined;
   if (last && at < last.to_ms) return; // out of order: ignore
   const touching = !!last && at - last.to_ms <= SPAN_GAP_MS;
   if (last && touching && last.health === health) {

@@ -48,6 +48,8 @@ export interface DetectContext {
   storiesInAt: (t: number) => number | null;
   /** Backends whose log pull is behind (last good pull older than ~2 sync intervals): their error counts are not trusted. */
   logsStale?: Set<OpsSource>;
+  /** Set in web mode when the office collector has been silent past INGEST_STALE_SECONDS. */
+  collectorSilent?: { collectorId: string; silentSec: number } | null;
 }
 
 /**
@@ -381,7 +383,35 @@ export const backupOld: Rule = (ctx) =>
       },
     }) satisfies Finding);
 
+export const collectorSilent: Rule = (ctx) => {
+  if (!ctx.collectorSilent) return [];
+  return [
+    {
+      ruleId: "collector-silent",
+      target: "office-collector",
+      severity: "critical",
+      title: `Office collector silent for ${ctx.collectorSilent.silentSec} s`,
+      systems: [],
+      evidence: [],
+      runbook: {
+        meaning: `No heartbeat has been received from office collector "${ctx.collectorSilent.collectorId}" for ${ctx.collectorSilent.silentSec} s. System health is unknown until heartbeats resume.`,
+        checkFirst: [
+          "Is scripts/collector.mjs running on the office PC?",
+          "Can the office PC reach the Sentry web console over HTTPS?",
+          "Check collector output for 401, 413, 429, or network errors.",
+        ],
+        fix: [
+          "Start or restart scripts/collector.mjs on the office PC.",
+          "Verify SENTRY_INGEST_URL and INGEST_SECRET match.",
+          "This alert clears automatically once heartbeats resume.",
+        ],
+      },
+    },
+  ];
+};
+
 export const RULES: Record<string, Rule> = {
+  "collector-silent": collectorSilent,
   "service-down": serviceDown,
   "heartbeat-stale": heartbeatStale,
   "error-spike": errorSpike,

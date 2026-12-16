@@ -24,7 +24,12 @@ export type SystemId =
   | "ollama"
   | "assignment-desk"
   | "reporter-portal"
+  | "reporter-portal-cloud"
   | "digital-desk"
+  | "website-push"
+  | "x-videos"
+  | "socia-site"
+  | "product-site"
   | "whatsapp"
   | "outlook"
   | "octopus"
@@ -44,6 +49,8 @@ export interface QueueStat {
   oldestPendingSec: number | null;
 }
 
+export type OverviewRange = "1h" | "24h" | "7d";
+
 export interface System {
   id: SystemId;
   name: string; // "Samvadia API"
@@ -57,6 +64,9 @@ export interface System {
   metrics: Metric[];
   queues?: QueueStat[];
   lastError?: { at: string; message: string } | null;
+  errorsInRange?: number;
+  errorRatePerHour?: number;
+  lastCommit?: { summary: string; ref: string | null; at: string; author: string } | null;
 }
 
 export interface SystemDetail extends System {
@@ -113,6 +123,8 @@ export interface Overview {
   telemetry: TelemetryPoint[]; // today in 10-minute buckets, up to asOf
   gauges: Gauge[]; // the radial readouts on the summary, in display order
   lastChange: CodeChange | null; // the newest code change across all systems
+  range?: OverviewRange;
+  activeAlerts?: Alert[];
 }
 
 // ─── Mission summary ────────────────────────────────────────────────────────

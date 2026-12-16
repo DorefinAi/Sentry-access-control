@@ -1,5 +1,6 @@
 // Plain-word labels for the raw values in the contract. The raw value is still
 // shown small in mono where a technical reader wants it.
+import { SYSTEM_REGISTRY } from "@/config/registry";
 import type {
   AppName,
   Evidence,
@@ -15,28 +16,11 @@ import type {
   TraceStepState,
 } from "@/types/control";
 
-export const SYSTEM_NAMES: Record<SystemId, string> = {
-  "samvadia-api": "Samvadia API",
-  "samvadia-worker": "Samvadia worker",
-  "socia-api": "Socia API",
-  "socia-ingest": "Socia ingest",
-  "socia-render": "Socia render",
-  "socia-publish": "Socia publish",
-  "socia-crons": "Socia crons",
-  postgres: "Postgres",
-  backups: "Nightly backups",
-  ftp: "FTP",
-  ollama: "Ollama (Qwen)",
-  "assignment-desk": "Assignment desk",
-  "reporter-portal": "Reporter portal",
-  "digital-desk": "Digital desk",
-  whatsapp: "WhatsApp",
-  outlook: "Outlook",
-  octopus: "Octopus",
-  x: "X",
-};
+export const SYSTEM_NAMES: Record<SystemId, string> = Object.fromEntries(
+  SYSTEM_REGISTRY.map((entry) => [entry.id, entry.name]),
+) as Record<SystemId, string>;
 
-export const SYSTEM_IDS = Object.keys(SYSTEM_NAMES) as SystemId[];
+export const SYSTEM_IDS = SYSTEM_REGISTRY.map((entry) => entry.id) as SystemId[];
 
 export const systemName = (id: string) => SYSTEM_NAMES[id as SystemId] ?? id;
 

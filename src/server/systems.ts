@@ -1,11 +1,12 @@
 // Every system's card: health from the probes (or the stored samples on a replay), raised to warn
 // while an alert on it is unresolved; metrics from the probes and the backends' ops summaries;
 // uptime from the stored health samples; the last error from the logs.
-import type { Alert, Health, Metric, QueueStat, System, SystemDetail, SystemId } from "@/types/control";
+import type { Alert, Health, Metric, OverviewRange, QueueStat, System, SystemDetail, SystemId } from "@/types/control";
 import { allSystemInfo, systemInfo } from "./catalog";
+import { latestChangeForSystem } from "./changes";
 import { db } from "./db";
 import { notFound } from "./http";
-import { recentLogs } from "./logs";
+import { errorCounts, recentLogs } from "./logs";
 import { liveMoment, type Moment } from "./moment";
 import type { OpsSource } from "./ops/types";
 import { uptimePct } from "./probes/health";
@@ -84,11 +85,14 @@ function withAlerts(health: Health, id: SystemId, alerts: Alert[]): Health {
   return live && health !== "down" ? worst([health, "warn"]) : health;
 }
 
-export function buildSystem(id: SystemId, m: Moment): System {
+export function buildSystem(id: SystemId, m: Moment, opts?: { errorCount?: number; rangeHours?: number }): System {
   const info = systemInfo(id);
   const sh = m.systems[id];
   const { metrics, queues, lastHeartbeat } = metricsFor(id, m);
   const source = backendOf(id);
+  const errCount = opts?.errorCount ?? 0;
+  const hours = opts?.rangeHours ?? 24;
+  const commit = latestChangeForSystem(id, info.repoPath, m.atMs);
   return {
     id,
     name: info.name,
@@ -101,11 +105,17 @@ export function buildSystem(id: SystemId, m: Moment): System {
     metrics,
     ...(queues ? { queues } : {}),
     lastError: lastErrorOf(id, m.atMs),
+    errorsInRange: errCount,
+    errorRatePerHour: Math.round((errCount / Math.max(1, hours)) * 10) / 10,
+    lastCommit: commit ? { summary: commit.summary, ref: commit.ref, at: commit.at, author: commit.author } : null,
   };
 }
 
-export function systemsFor(m: Moment): System[] {
-  return allSystemInfo().map((s) => buildSystem(s.id, m));
+export function systemsFor(m: Moment, range: OverviewRange = "24h"): System[] {
+  const rangeHours = range === "1h" ? 1 : range === "7d" ? 168 : 24;
+  const fromMs = m.atMs - rangeHours * 3_600_000;
+  const errMap = new Map(errorCounts(fromMs, m.atMs).map((r) => [r.system, r.n]));
+  return allSystemInfo().map((s) => buildSystem(s.id, m, { errorCount: errMap.get(s.id) ?? 0, rangeHours }));
 }
 
 export function listSystems(): System[] {

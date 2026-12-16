@@ -1,19 +1,22 @@
 // Health probes, run every 30 s by monitor.ts. Each probe answers ok / warn / down / unknown with a
 // plain reason; nothing is guessed. Sources:
 // - HTTP: Samvadia GET /health, Socia GET /healthz and /healthz/worker, Ollama GET /api/tags (up or
-//   down only), the three front ends on their local ports;
+//   down only), the front ends on their local ports, Reporter Portal cloud, website-push, X Videos (:8300
+//   when XVIDEOS flag is enabled in digital/.env), and static sites (socia-site, product-site);
+// - Placeholder: Reporter Portal Supabase queue lag (reports unknown / not configured when env unset);
 // - the backends' ops summaries: process heartbeats (stale >= heartbeatWarnSec = warn, >=
 //   heartbeatDownSec = down) and their own checks (db -> Postgres, ftp, outlook, whatsapp,
 //   octopus, share, worker, data-files, x);
 // - this machine: the Cloudflare tunnel Windows service (sc query, read-only) and the age of the
 //   newest backup file written by digital/backup-socia-db.ps1.
+// Every probe is guarded so a missing or unreachable service never crashes the probe round.
 // Then every system gets one health from the probes that cover it (composeSystems).
 import { execFile } from "node:child_process";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { Health, SystemId } from "@/types/control";
 import { SYSTEM_LABEL } from "@/types/people";
-import { BACKUP_DIR, FRONTEND_URLS, OLLAMA_URL, SYSTEM_IDS, TUNNEL_SERVICE } from "../catalog";
+import { BACKUP_DIR, FRONTEND_URLS, isSystemEnabled, OLLAMA_URL, resolvedSystemUrl, SYSTEM_IDS, TUNNEL_SERVICE } from "../catalog";
 import { freshSummary, opsProblem, opsState } from "../ops/pull";
 import { OPS_SOURCES, type OpsCheck, type OpsSource, type OpsSummary } from "../ops/types";
 import { ruleThresholds, type RuleLevels } from "../thresholds";
@@ -32,6 +35,12 @@ export interface ProbeResult {
   at: number;
 }
 
+export interface XVideosFlagState {
+  configured: boolean;
+  enabled: boolean;
+  rawState: string | null;
+}
+
 export interface ProbeDeps {
   now: number;
   fetchImpl: typeof fetch;
@@ -40,6 +49,9 @@ export interface ProbeDeps {
   backendUrl: (source: OpsSource) => string | null;
   scQuery: (service: string) => Promise<string | null>; // sc query output, null when not on Windows; rejects when sc could not run
   listBackups: () => Promise<{ name: string; mtimeMs: number }[] | null>; // null when the folder cannot be read
+  readXVideosFlag?: () => Promise<XVideosFlagState>;
+  supabaseConfigured?: boolean;
+  systemUrl?: (id: SystemId) => string | null;
 }
 
 // ─── Small pure pieces (tested on their own) ────────────────────────────────
@@ -64,11 +76,37 @@ export function parseScState(out: string): string | null {
   return m ? m[1] : null;
 }
 
+/** Parses ONLY the XVIDEOS flag value from a .env file body; ignores all other keys. */
+export function parseXVideosFlag(envContent: string | null): XVideosFlagState {
+  if (!envContent) return { configured: false, enabled: false, rawState: null };
+  for (const line of envContent.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const m = /^(?:export\s+)?XVIDEOS\s*=\s*(.*)$/.exec(trimmed);
+    if (!m) continue;
+    let val = m[1].trim();
+    const quoted = /^(['"])(.*?)\1(?:\s+#.*)?$/.exec(val);
+    if (quoted) {
+      val = quoted[2].trim();
+    } else {
+      val = val.replace(/\s+#.*$/, "").trim();
+    }
+    if (!val) return { configured: false, enabled: false, rawState: null };
+    const norm = val.toLowerCase();
+    if (["true", "1", "yes", "on", "enabled"].includes(norm)) return { configured: true, enabled: true, rawState: norm };
+    if (["false", "0", "no", "off", "disabled"].includes(norm)) return { configured: true, enabled: false, rawState: norm };
+    return { configured: true, enabled: false, rawState: val };
+  }
+  return { configured: false, enabled: false, rawState: null };
+}
+
 const SOCIA_ROLES: [RegExp, SystemId][] = [
   [/\bingest\b/, "socia-ingest"],
   [/\brender\b/, "socia-render"],
   [/\bpublish\b/, "socia-publish"],
   [/\b(maintenance|trends|crons?)\b/, "socia-crons"],
+  [/\bwebsite[-_]?push\b/, "website-push"],
+  [/\bxvworker\b|\bx[-_]?videos?\b/, "x-videos"],
 ];
 
 /** Which systems a backend process speaks for: its own system id, plus the worker roles it runs. */
@@ -110,6 +148,19 @@ export function backupProbe(files: { name: string; mtimeMs: number }[] | null, n
   };
 }
 
+/** Placeholder probe for Reporter Portal cloud Supabase queue lag. */
+export function supabaseQueueLagProbe(configured: boolean, now: number): ProbeResult {
+  return {
+    target: "supabase:reporter-queue-lag",
+    label: "Reporter Portal Supabase queue lag",
+    health: "unknown",
+    reason: configured ? "Supabase queue lag probe placeholder (configured)" : "not configured (SUPABASE_URL not set)",
+    systems: ["reporter-portal-cloud"],
+    value: null,
+    at: now,
+  };
+}
+
 async function httpProbe(
   target: string,
   label: string,
@@ -133,6 +184,10 @@ async function httpProbe(
   }
 }
 
+function safeProbe<T>(p: Promise<T>, fallback: () => T): Promise<T> {
+  return p.catch(() => fallback());
+}
+
 // ─── One round ──────────────────────────────────────────────────────────────
 
 export async function runProbes(deps: ProbeDeps): Promise<ProbeResult[]> {
@@ -140,42 +195,122 @@ export async function runProbes(deps: ProbeDeps): Promise<ProbeResult[]> {
   const out: Promise<ProbeResult | ProbeResult[]>[] = [];
   const samvadia = deps.backendUrl("samvadia");
   const socia = deps.backendUrl("socia");
+  const getSystemUrl = deps.systemUrl ?? resolvedSystemUrl;
 
   // Both health pages run SELECT 1, so a 200 also says Postgres answers (a failure says nothing about it)
   const dbToo = (label: string) => (r: ProbeResult): ProbeResult[] =>
-    r.health === "ok" ? [r, { target: `db-via:${r.target}`, label: `Postgres via ${label}`, health: "ok", reason: `${label} ran SELECT 1`, systems: ["postgres"], at: r.at }] : [r];
-  out.push(httpProbe("http:samvadia-api", "Samvadia /health", samvadia && `${samvadia}/health`, ["samvadia-api"], deps, { notSet: "SAMVADIA_API_URL is not set" }).then(dbToo("Samvadia /health")));
-  out.push(httpProbe("http:socia-api", "Socia /healthz", socia && `${socia}/healthz`, ["socia-api"], deps, { notSet: "SOCIA_API_URL is not set" }).then(dbToo("Socia /healthz")));
-  out.push(
-    httpProbe("http:socia-worker", "Socia /healthz/worker", socia && `${socia}/healthz/worker`, ["socia-ingest", "socia-render", "socia-publish", "socia-crons"], deps, { notSet: "SOCIA_API_URL is not set" }).then((r) =>
-      r.health === "down" && r.reason === "answered 503" ? { ...r, reason: "Socia says the worker has stopped" } : r,
-    ),
-  );
-  out.push(httpProbe("http:ollama", "Ollama /api/tags", `${OLLAMA_URL()}/api/tags`, ["ollama"], deps));
+    r.health === "ok" && isSystemEnabled("postgres")
+      ? [r, { target: `db-via:${r.target}`, label: `Postgres via ${label}`, health: "ok", reason: `${label} ran SELECT 1`, systems: ["postgres"], at: r.at }]
+      : [r];
+
+  if (isSystemEnabled("samvadia-api")) {
+    out.push(httpProbe("http:samvadia-api", "Samvadia /health", samvadia && `${samvadia}/health`, ["samvadia-api"], deps, { notSet: "SAMVADIA_API_URL is not set" }).then(dbToo("Samvadia /health")));
+  }
+  if (isSystemEnabled("socia-api")) {
+    out.push(httpProbe("http:socia-api", "Socia /healthz", socia && `${socia}/healthz`, ["socia-api"], deps, { notSet: "SOCIA_API_URL is not set" }).then(dbToo("Socia /healthz")));
+  }
+  if (isSystemEnabled("socia-ingest") || isSystemEnabled("socia-render") || isSystemEnabled("socia-publish") || isSystemEnabled("socia-crons")) {
+    out.push(
+      httpProbe("http:socia-worker", "Socia /healthz/worker", socia && `${socia}/healthz/worker`, ["socia-ingest", "socia-render", "socia-publish", "socia-crons"], deps, { notSet: "SOCIA_API_URL is not set" }).then((r) =>
+        r.health === "down" && r.reason === "answered 503" ? { ...r, reason: "Socia says the worker has stopped" } : r,
+      ),
+    );
+  }
+  if (isSystemEnabled("ollama")) {
+    out.push(httpProbe("http:ollama", "Ollama /api/tags", `${OLLAMA_URL()}/api/tags`, ["ollama"], deps));
+  }
   for (const id of ["assignment-desk", "reporter-portal", "digital-desk"] as const) {
+    if (!isSystemEnabled(id)) continue;
     // A front end that answers at all (even a redirect to its login page) is up
     out.push(httpProbe(`http:${id}`, `${id} web page`, FRONTEND_URLS[id](), [id], deps, { upBelow: 500 }));
   }
 
-  // The Cloudflare tunnel in front of the digital desk (Windows service, read-only query)
-  out.push(
-    deps.scQuery(TUNNEL_SERVICE()).then((text): ProbeResult => {
-      const base = { target: "service:tunnel", label: `Cloudflare tunnel service ${TUNNEL_SERVICE()}`, systems: ["digital-desk" as SystemId], at: now };
-      if (text === null) return { ...base, health: "unknown", reason: "Only checked on Windows" };
-      const state = parseScState(text);
-      if (!state) return { ...base, health: "unknown", reason: `No Windows service named "${TUNNEL_SERVICE()}"` };
-      return { ...base, health: state === "RUNNING" ? "ok" : "down", reason: `Tunnel service is ${state.toLowerCase().replace(/_/g, " ")}` };
-    }).catch((e: unknown): ProbeResult => ({
-      target: "service:tunnel",
-      label: `Cloudflare tunnel service ${TUNNEL_SERVICE()}`,
-      systems: ["digital-desk"],
-      at: now,
-      health: "unknown",
-      reason: `Could not run sc: ${(e as Error).message}`,
-    })),
-  );
+  // Reporter Portal cloud (finreporter.vartamaanai.com + Supabase queue lag placeholder)
+  if (isSystemEnabled("reporter-portal-cloud")) {
+    out.push(
+      httpProbe("http:reporter-portal-cloud", "Reporter Portal cloud", getSystemUrl("reporter-portal-cloud"), ["reporter-portal-cloud"], deps, {
+        upBelow: 500,
+        notSet: "REPORTER_PORTAL_CLOUD_URL is not configured",
+      }),
+    );
+    const supaConfigured = deps.supabaseConfigured ?? Boolean(process.env.REPORTER_SUPABASE_URL?.trim() || process.env.SUPABASE_URL?.trim());
+    out.push(Promise.resolve(supabaseQueueLagProbe(supaConfigured, now)));
+  }
 
-  out.push(deps.listBackups().then((files) => backupProbe(files, now, deps.levels.backupMaxHours, BACKUP_DIR())));
+  // website-push (digital/backend/apps/website-push)
+  if (isSystemEnabled("website-push")) {
+    out.push(
+      httpProbe("http:website-push", "Website Push /health", getSystemUrl("website-push"), ["website-push"], deps, {
+        notSet: "not configured (WEBSITE_PUSH_URL not set)",
+      }),
+    );
+  }
+
+  // X Videos (:8300 + xvworker, state read from XVIDEOS flag in digital/.env)
+  if (isSystemEnabled("x-videos")) {
+    const readFlag = deps.readXVideosFlag ?? (() => readDigitalXVideosFlag());
+    out.push(
+      safeProbe(
+        readFlag().then(async (flag): Promise<ProbeResult[]> => {
+          if (!flag.configured) {
+            return [{ target: "flag:x-videos", label: "X Videos flag (digital/.env)", health: "unknown", reason: "not configured (XVIDEOS flag not set in digital/.env)", systems: ["x-videos"], at: now }];
+          }
+          if (!flag.enabled) {
+            return [{ target: "flag:x-videos", label: "X Videos flag (digital/.env)", health: "unknown", reason: `disabled in digital/.env (XVIDEOS=${flag.rawState ?? "false"})`, systems: ["x-videos"], at: now }];
+          }
+          const httpRes = await httpProbe("http:x-videos", "X Videos :8300", getSystemUrl("x-videos"), ["x-videos"], deps, {
+            upBelow: 500,
+            notSet: "XVIDEOS_URL is not configured",
+          });
+          const hasWorkerBeat = Boolean(deps.ops.socia.summary?.processes.some((p) => /\bxvworker\b|\bx[-_]?videos?\b/i.test(p.process) || p.system === "x-videos"));
+          if (hasWorkerBeat) return [httpRes];
+          return [
+            httpRes,
+            { target: "worker:xvworker", label: "X Videos xvworker", health: "unknown", reason: "xvworker heartbeat not reported by Socia ops", systems: ["x-videos"], at: now },
+          ];
+        }),
+        () => [{ target: "flag:x-videos", label: "X Videos flag (digital/.env)", health: "unknown", reason: "Could not read XVIDEOS flag", systems: ["x-videos"], at: now }],
+      ),
+    );
+  }
+
+  // Static sites: socia-site and product-site (simple HTTPS uptime, URLs from env, not configured if unset)
+  for (const [id, label, envVar] of [
+    ["socia-site", "Socia site HTTPS", "SOCIA_SITE_URL"],
+    ["product-site", "Product site HTTPS", "PRODUCT_SITE_URL"],
+  ] as const) {
+    if (!isSystemEnabled(id)) continue;
+    out.push(httpProbe(`http:${id}`, label, getSystemUrl(id), [id], deps, { upBelow: 400, notSet: `not configured (${envVar} not set)` }));
+  }
+
+  // The Cloudflare tunnel in front of the digital desk (Windows service, read-only query)
+  if (isSystemEnabled("digital-desk")) {
+    out.push(
+      deps.scQuery(TUNNEL_SERVICE()).then((text): ProbeResult => {
+        const base = { target: "service:tunnel", label: `Cloudflare tunnel service ${TUNNEL_SERVICE()}`, systems: ["digital-desk" as SystemId], at: now };
+        if (text === null) return { ...base, health: "unknown", reason: "Only checked on Windows" };
+        const state = parseScState(text);
+        if (!state) return { ...base, health: "unknown", reason: `No Windows service named "${TUNNEL_SERVICE()}"` };
+        return { ...base, health: state === "RUNNING" ? "ok" : "down", reason: `Tunnel service is ${state.toLowerCase().replace(/_/g, " ")}` };
+      }).catch((e: unknown): ProbeResult => ({
+        target: "service:tunnel",
+        label: `Cloudflare tunnel service ${TUNNEL_SERVICE()}`,
+        systems: ["digital-desk"],
+        at: now,
+        health: "unknown",
+        reason: `Could not run sc: ${(e as Error).message}`,
+      })),
+    );
+  }
+
+  if (isSystemEnabled("backups")) {
+    out.push(
+      safeProbe(
+        deps.listBackups().then((files) => backupProbe(files, now, deps.levels.backupMaxHours, BACKUP_DIR())),
+        () => ({ target: "backups", label: "Newest backup", health: "unknown", reason: `Cannot read ${BACKUP_DIR()}`, systems: ["backups"], value: null, at: now }),
+      ),
+    );
+  }
 
   // From the backends' own ops summaries
   for (const source of OPS_SOURCES) {
@@ -260,7 +395,7 @@ export function stackHealth(systems: Record<SystemId, SystemHealth>): { health: 
 /** Which backend a system's numbers come from (for "no data" reasons). */
 export function backendOf(id: SystemId): OpsSource | null {
   if (["samvadia-api", "samvadia-worker", "ftp", "whatsapp", "outlook", "octopus"].includes(id)) return "samvadia";
-  if (["socia-api", "socia-ingest", "socia-render", "socia-publish", "socia-crons", "x"].includes(id)) return "socia";
+  if (["socia-api", "socia-ingest", "socia-render", "socia-publish", "socia-crons", "website-push", "x-videos", "x"].includes(id)) return "socia";
   return null;
 }
 
@@ -290,6 +425,17 @@ async function listBackups(): Promise<{ name: string; mtimeMs: number }[] | null
   }
 }
 
+async function readDigitalXVideosFlag(): Promise<XVideosFlagState> {
+  const root = process.env.SENTRY_REPOS_ROOT?.trim() || path.resolve(process.cwd(), "..");
+  const envPath = path.join(root, "digital", ".env");
+  try {
+    const content = await readFile(envPath, "utf8");
+    return parseXVideosFlag(content);
+  } catch {
+    return { configured: false, enabled: false, rawState: null };
+  }
+}
+
 function backendUrl(source: OpsSource): string | null {
   const raw = process.env[source === "samvadia" ? "SAMVADIA_API_URL" : "SOCIA_API_URL"]?.trim();
   if (!raw) return null;
@@ -305,5 +451,14 @@ export function defaultProbeDeps(now = nowMs()): ProbeDeps {
   const ops = Object.fromEntries(
     OPS_SOURCES.map((s) => [s, { configured: opsState(s).configured, summary: freshSummary(s, now), problem: opsProblem(s, now) }]),
   ) as ProbeDeps["ops"];
-  return { now, fetchImpl: globalThis.fetch, levels: ruleThresholds(), ops, backendUrl, scQuery, listBackups };
+  return {
+    now,
+    fetchImpl: globalThis.fetch,
+    levels: ruleThresholds(),
+    ops,
+    backendUrl,
+    scQuery,
+    listBackups,
+    readXVideosFlag: readDigitalXVideosFlag,
+  };
 }

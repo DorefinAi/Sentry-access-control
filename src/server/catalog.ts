@@ -1,5 +1,6 @@
-// What Sentry watches: every system's name, group and where it runs. This is configuration, not
-// data; health, metrics and uptime are measured live (probes/, ops/, systems.ts).
+// What Sentry watches: derived from the single codebase registry (src/config/registry.ts).
+// This is configuration, not live data; health, metrics and uptime are measured live (probes/, ops/, systems.ts).
+import { enabledRegistryEntries, REGISTRY_BY_ID, SYSTEM_REGISTRY, type SystemRegistryEntry } from "@/config/registry";
 import type { SystemGroup, SystemId } from "@/types/control";
 
 export interface SystemInfo {
@@ -7,6 +8,10 @@ export interface SystemInfo {
   name: string;
   group: SystemGroup;
   where: string;
+  healthUrl: string | null;
+  port: number | null;
+  repoPath: string | null;
+  enabled: boolean;
 }
 
 const env = (name: string, fallback: string) => process.env[name]?.trim() || fallback;
@@ -32,38 +37,89 @@ const hostOf = (url: string) => {
 };
 const host = (name: string) => hostOf(process.env[name] ?? "");
 
-export const SYSTEM_CATALOG: (() => SystemInfo)[] = [
-  () => ({ id: "samvadia-api", name: "Samvadia API", group: "samvadia", where: `${host("SAMVADIA_API_URL")} (FastAPI, GET /health)` }),
-  () => ({ id: "samvadia-worker", name: "Samvadia worker", group: "samvadia", where: "Samvadia job worker (heartbeat in ops summary)" }),
-  () => ({ id: "socia-api", name: "Socia API", group: "socia", where: `${host("SOCIA_API_URL")} (Fastify, GET /healthz)` }),
-  () => ({ id: "socia-ingest", name: "Socia ingest", group: "socia", where: "Socia worker: ingest (GET /healthz/worker)" }),
-  () => ({ id: "socia-render", name: "Socia render", group: "socia", where: "Socia worker: render" }),
-  () => ({ id: "socia-publish", name: "Socia publish", group: "socia", where: "Socia worker: publish" }),
-  () => ({ id: "socia-crons", name: "Socia crons", group: "socia", where: "Socia worker: maintenance and trends" }),
-  () => ({ id: "postgres", name: "Postgres", group: "infra", where: "Each backend's database check, and SELECT 1 in their health pages" }),
-  () => ({ id: "backups", name: "Backups", group: "infra", where: `${BACKUP_DIR()} (socia-*.dump)` }),
-  () => ({ id: "ftp", name: "FTP", group: "infra", where: "Samvadia's last upload result" }),
-  () => ({ id: "ollama", name: "Ollama", group: "infra", where: `${hostOf(OLLAMA_URL())} (GET /api/tags)` }),
-  () => ({ id: "assignment-desk", name: "Assignment desk", group: "frontend", where: hostOf(FRONTEND_URLS["assignment-desk"]()) }),
-  () => ({ id: "reporter-portal", name: "Reporter portal", group: "frontend", where: hostOf(FRONTEND_URLS["reporter-portal"]()) }),
-  () => ({ id: "digital-desk", name: "Digital desk", group: "frontend", where: `${hostOf(FRONTEND_URLS["digital-desk"]())}, Cloudflare tunnel (service ${TUNNEL_SERVICE()})` }),
-  () => ({ id: "whatsapp", name: "WhatsApp", group: "external", where: "Samvadia's last message / webhook" }),
-  () => ({ id: "outlook", name: "Outlook", group: "external", where: "Samvadia's last mailbox poll" }),
-  () => ({ id: "octopus", name: "Octopus", group: "external", where: "Last time Octopus fetched Samvadia's feed" }),
-  () => ({ id: "x", name: "X", group: "external", where: "Socia (posts marked by hand in phase 1)" }),
-];
-
-export const SYSTEM_IDS: SystemId[] = [
-  "samvadia-api", "samvadia-worker", "socia-api", "socia-ingest", "socia-render", "socia-publish", "socia-crons",
-  "postgres", "backups", "ftp", "ollama", "assignment-desk", "reporter-portal", "digital-desk", "whatsapp", "outlook", "octopus", "x",
-];
-
-export function systemInfo(id: SystemId): SystemInfo {
-  return SYSTEM_CATALOG.map((f) => f()).find((s) => s.id === id)!;
+/** Resolves a registry entry's effective health URL (env override -> defaultUrl + healthPath), or null. */
+export function resolvedSystemUrl(id: SystemId): string | null {
+  const entry = REGISTRY_BY_ID[id];
+  if (!entry || !entry.enabled) return null;
+  const raw = (entry.urlEnv ? process.env[entry.urlEnv]?.trim() : undefined) || entry.defaultUrl;
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    const base = u.href.replace(/\/+$/, "");
+    return entry.healthPath ? `${base}${entry.healthPath}` : base;
+  } catch {
+    return null;
+  }
 }
 
-export function allSystemInfo(): SystemInfo[] {
-  return SYSTEM_CATALOG.map((f) => f());
+function formatWhere(entry: SystemRegistryEntry): string {
+  switch (entry.id) {
+    case "samvadia-api":
+      return `${host("SAMVADIA_API_URL")} (FastAPI, GET /health)`;
+    case "socia-api":
+      return `${host("SOCIA_API_URL")} (Fastify, GET /healthz)`;
+    case "backups":
+      return `${BACKUP_DIR()} (socia-*.dump)`;
+    case "ollama":
+      return `${hostOf(OLLAMA_URL())} (GET /api/tags)`;
+    case "assignment-desk":
+      return hostOf(FRONTEND_URLS["assignment-desk"]());
+    case "reporter-portal":
+      return hostOf(FRONTEND_URLS["reporter-portal"]());
+    case "digital-desk":
+      return `${hostOf(FRONTEND_URLS["digital-desk"]())}, Cloudflare tunnel (service ${TUNNEL_SERVICE()})`;
+    case "reporter-portal-cloud": {
+      const u = resolvedSystemUrl("reporter-portal-cloud");
+      return u ? `${hostOf(u)} + Supabase queue lag` : entry.whereHint;
+    }
+    case "website-push": {
+      const u = resolvedSystemUrl("website-push");
+      return u ? `${hostOf(u)} (${entry.repoPath})` : entry.whereHint;
+    }
+    case "x-videos": {
+      const u = resolvedSystemUrl("x-videos");
+      return u ? `${hostOf(u)} + xvworker (XVIDEOS flag in digital/.env)` : entry.whereHint;
+    }
+    case "socia-site":
+    case "product-site": {
+      const u = resolvedSystemUrl(entry.id);
+      return u ? hostOf(u) : `${entry.urlEnv} not configured`;
+    }
+    default:
+      return entry.whereHint;
+  }
+}
+
+function toSystemInfo(entry: SystemRegistryEntry): SystemInfo {
+  return {
+    id: entry.id,
+    name: entry.name,
+    group: entry.group,
+    where: formatWhere(entry),
+    healthUrl: resolvedSystemUrl(entry.id),
+    port: entry.port,
+    repoPath: entry.repoPath,
+    enabled: entry.enabled,
+  };
+}
+
+export const SYSTEM_CATALOG: (() => SystemInfo)[] = SYSTEM_REGISTRY.map((entry) => () => toSystemInfo(entry));
+
+export const SYSTEM_IDS: SystemId[] = SYSTEM_REGISTRY.map((entry) => entry.id);
+
+export function systemInfo(id: SystemId): SystemInfo {
+  const entry = REGISTRY_BY_ID[id];
+  return toSystemInfo(entry);
+}
+
+export function allSystemInfo(includeDisabled = false): SystemInfo[] {
+  const list = includeDisabled ? SYSTEM_REGISTRY : enabledRegistryEntries();
+  return list.map(toSystemInfo);
+}
+
+export function isSystemEnabled(id: SystemId): boolean {
+  return REGISTRY_BY_ID[id]?.enabled ?? false;
 }
 
 export const systemName = (id: string): string => {

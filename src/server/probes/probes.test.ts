@@ -114,6 +114,8 @@ function deps(over: Partial<Deps> = {}): Deps {
     backendUrl: (s) => (s === "samvadia" ? "http://127.0.0.1:8000" : "http://127.0.0.1:8200"),
     scQuery: async () => "        STATE              : 1  STOPPED",
     listBackups: async () => [{ name: "socia-1.dump", mtimeMs: NOW - 3_600_000 }],
+    readXVideosFlag: async () => ({ configured: false, enabled: false, rawState: null }),
+    supabaseConfigured: false,
     ...over,
   };
 }
@@ -230,6 +232,57 @@ await test("a gap (Sentry was off) is not filled in", () => {
   const spans = health.spansBetween("ftp", T + 50 * MIN, T + 61 * MIN);
   assert.equal(spans.at(-1)!.fromMs, T + 60 * MIN, "a new span after the gap");
   assert.equal(health.healthAt("ftp", T + 40 * MIN), null, "nothing known in the gap");
+});
+
+await test("parseXVideosFlag reads only XVIDEOS key and ignores all other env keys", () => {
+  const sample = "SECRET_KEY=do_not_read\n# comment\nXVIDEOS=\"true\" # inline comment\nOTHER=123\n";
+  assert.deepEqual(probes.parseXVideosFlag(sample), { configured: true, enabled: true, rawState: "true" });
+  assert.deepEqual(probes.parseXVideosFlag("OTHER=1\nXVIDEOS=false\n"), { configured: true, enabled: false, rawState: "false" });
+  assert.deepEqual(probes.parseXVideosFlag("OTHER=1\n"), { configured: false, enabled: false, rawState: null });
+  assert.deepEqual(probes.parseXVideosFlag(null), { configured: false, enabled: false, rawState: null });
+});
+
+await test("new registry probes: reporter-portal-cloud, website-push, x-videos, static sites, never crash", async () => {
+  const results = await probes.runProbes(
+    deps({
+      readXVideosFlag: async () => ({ configured: true, enabled: true, rawState: "true" }),
+      supabaseConfigured: false,
+      systemUrl: (id) => {
+        if (id === "reporter-portal-cloud") return "https://finreporter.vartamaanai.com";
+        if (id === "website-push") return "http://127.0.0.1:8210/health";
+        if (id === "x-videos") return "http://127.0.0.1:8300/health";
+        if (id === "socia-site") return "https://socia.example.test";
+        if (id === "product-site") return null;
+        return null;
+      },
+      fetchImpl: (async (u: string | URL) => {
+        const url = String(u);
+        if (url.includes("finreporter.vartamaanai.com")) return new Response("ok", { status: 200 });
+        if (url.includes(":8300/health")) return new Response("ok", { status: 200 });
+        if (url.includes("socia.example.test")) return new Response("ok", { status: 200 });
+        throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+      }) as typeof fetch,
+    }),
+  );
+  const by = (t: string) => results.find((r) => r.target === t)!;
+  assert.equal(by("http:reporter-portal-cloud").health, "ok");
+  assert.equal(by("supabase:reporter-queue-lag").health, "unknown");
+  assert.match(by("supabase:reporter-queue-lag").reason, /not configured/);
+  assert.equal(by("http:website-push").health, "down");
+  assert.equal(by("http:x-videos").health, "ok");
+  assert.equal(by("worker:xvworker").health, "unknown");
+  assert.equal(by("http:socia-site").health, "ok");
+  assert.equal(by("http:product-site").health, "unknown");
+  assert.match(by("http:product-site").reason, /not configured/);
+
+  // Disabled XVIDEOS flag keeps x-videos unknown without hitting :8300
+  const disabledRes = await probes.runProbes(
+    deps({
+      readXVideosFlag: async () => ({ configured: true, enabled: false, rawState: "false" }),
+    }),
+  );
+  assert.equal(disabledRes.find((r) => r.target === "flag:x-videos")?.health, "unknown");
+  assert.equal(disabledRes.some((r) => r.target === "http:x-videos"), false);
 });
 
 (globalThis as { __sentryDb?: { db: { close(): void } } }).__sentryDb?.db.close();
