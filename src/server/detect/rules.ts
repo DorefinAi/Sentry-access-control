@@ -10,6 +10,7 @@ import type { OpsSource, OpsSummary } from "../ops/types";
 import type { ProbeResult, SystemHealth } from "../probes/probes";
 import type { RuleLevels } from "../thresholds";
 import { hhmm, istDate, istHour } from "../time";
+import { hostHealth } from "./hostRules";
 
 export interface Finding {
   ruleId: string;
@@ -97,7 +98,8 @@ export const serviceDown: Rule = (ctx) => {
       continue;
     }
     const id = p.systems[0];
-    const name = isDb ? "Postgres" : id ? systemName(id) : p.label;
+    const isPublic = p.target.startsWith("http:public:");
+    const name = isDb ? "Postgres" : isPublic ? p.label : id ? systemName(id) : p.label;
     const critical = isDb || CRITICAL_TARGETS.has(p.target);
     out.push({
       ruleId: "service-down",
@@ -110,14 +112,18 @@ export const serviceDown: Rule = (ctx) => {
         meaning: `${p.label} did not pass its check: ${p.reason}.${critical ? " Stories stop moving while this lasts." : ""}`,
         checkFirst: isDb
           ? ["Is the Windows service postgresql-x64-* running?", "Can you connect with psql?", "Is the disk full?"]
+          : isPublic
+            ? ["Does this PC have internet?", "Is it up on this PC (the local check on the same system)? Then the tunnel or Cloudflare is the problem.", "Is cloudflared.exe running?"]
           : p.target === "service:tunnel"
             ? ["Run \"sc query Cloudflared\" in a terminal.", "Look at the cloudflared log for errors."]
             : [`Open ${p.label.replace(/ web page$/, "")} in a browser.`, "Is the process running? Look at its window or log.", "Did the port change?"],
         fix: isDb
           ? ["Start the Postgres Windows service.", "Free disk space if it is full.", "Restart the backends after Postgres is back."]
+          : isPublic
+            ? ["If the local check fails too, fix that first.", "Samvadia's tunnel: run samvadia/start-samvadia.ps1. Socia's tunnel: the Windows service Cloudflared.", "A Worker: check it in the Cloudflare dashboard."]
           : p.target === "service:tunnel"
             ? ["Start the service: \"sc start Cloudflared\" (as administrator)."]
-            : ["Start or restart it (start scripts: digital/start-socia.ps1, testing/local-dev/start.ps1).", "Check its log for the error that stopped it."],
+            : ["Start or restart it (start scripts: samvadia/start-samvadia.ps1, digital/start-socia.ps1).", "Check its log for the error that stopped it."],
       },
     });
   }
@@ -380,7 +386,7 @@ export const backupOld: Rule = (ctx) =>
       runbook: {
         meaning: `${p.reason}. A backup older than ${ctx.levels.backupMaxHours} h means a bad day could lose more than a day of work.`,
         checkFirst: ["Did the scheduled task run? Look at Task Scheduler history.", "Is the backup folder's disk full?"],
-        fix: ["Run: powershell -ExecutionPolicy Bypass -File C:\\vartmaan\\code\\digital\\backup-socia-db.ps1 -NoPause", "Fix the scheduled task so it runs every night."],
+        fix: ["Run the scheduled task \"Samvadia Socia nightly backup\" (db/backup.ps1).", "Fix the scheduled task so it runs every night."],
       },
     }) satisfies Finding);
 
@@ -422,6 +428,7 @@ export const RULES: Record<string, Rule> = {
   "stories-stuck": storiesStuck,
   "backup-old": backupOld,
   "check-quiet": checkQuiet,
+  "server-health": hostHealth,
 };
 
 /** Which backend's summary an alert depends on (from its rule and target), or null. */

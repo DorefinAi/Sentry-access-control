@@ -24,7 +24,7 @@ export const FRONTEND_URLS = {
 } as const;
 
 export const OLLAMA_URL = () => env("OLLAMA_URL", "http://127.0.0.1:11434");
-export const BACKUP_DIR = () => env("SENTRY_BACKUP_DIR", "C:/vartmaan/code/db/backups");
+export const BACKUP_DIR = () => env("SENTRY_BACKUP_DIR", "D:/pg-backups/nightly");
 // The Cloudflare tunnel "socia" (sociaai.in -> :3006) runs inside the Windows service "Cloudflared"
 export const TUNNEL_SERVICE = () => env("SENTRY_TUNNEL_SERVICE", "Cloudflared");
 
@@ -60,7 +60,7 @@ function formatWhere(entry: SystemRegistryEntry): string {
     case "socia-api":
       return `${host("SOCIA_API_URL")} (Fastify, GET /healthz)`;
     case "backups":
-      return `${BACKUP_DIR()} (socia-*.dump)`;
+      return `${BACKUP_DIR()} (both databases, nightly 03:15)`;
     case "ollama":
       return `${hostOf(OLLAMA_URL())} (GET /api/tags)`;
     case "assignment-desk":

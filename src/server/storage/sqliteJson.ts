@@ -940,7 +940,7 @@ const sqliteLogsStore: LogsStore = {
   },
   async getLog(id) {
     let row: SqliteLogRow | undefined;
-    const m = /^(samvadia|socia)-(\d{1,19})$/.exec(id);
+    const m = /^(samvadia|socia|server)-(\d{1,19})$/.exec(id);
     if (m) {
       row = sqliteDbStore.open().prepare(`SELECT ${LOG_COLUMNS} FROM logs WHERE source = ? AND src_id = ?`).get(m[1], m[2]) as SqliteLogRow | undefined;
     } else if (id.startsWith("ingest:")) {

@@ -1,5 +1,6 @@
 // The app launcher. Each app keeps its own login in this phase; there is no single sign-on yet.
 // Health comes from the probes; the detail line from the backends' ops summaries.
+import { PUBLIC_CHECKS } from "@/config/registry";
 import type { LauncherApp } from "@/types/control";
 import { headlineFor } from "./ai/summary";
 import { FRONTEND_URLS } from "./catalog";
@@ -16,6 +17,8 @@ export async function listLauncher(): Promise<LauncherApp[]> {
   const deskWaiting = waiting(sam, "desk");
   const operatorWaiting = waiting(soc, "operator");
   const url = (raw: string) => raw.replace("127.0.0.1", "localhost");
+  // The desks' public addresses: they work from any PC, not only this one
+  const publicUrl = (id: string, local: string) => PUBLIC_CHECKS.find((c) => c.id === id)?.url ?? url(local);
   return [
     {
       id: "sentry",
@@ -34,7 +37,7 @@ export async function listLauncher(): Promise<LauncherApp[]> {
       name: "Assignment Desk",
       product: "Samvadia",
       description: "Review incoming stories, approve them and send them to the feed.",
-      url: url(FRONTEND_URLS["assignment-desk"]()),
+      url: publicUrl("samvadia-desk", FRONTEND_URLS["assignment-desk"]()),
       health: health("assignment-desk"),
       detail: deskWaiting === undefined ? (m.ops.samvadia.problem ?? "No data") : `${deskWaiting} ${deskWaiting === 1 ? "item waits" : "items wait"} for the desk`,
       signIn: "Own login: desk username + password",
@@ -54,7 +57,7 @@ export async function listLauncher(): Promise<LauncherApp[]> {
       name: "Digital Desk",
       product: "Socia",
       description: "Socia operators check cards and mark posts for X.",
-      url: url(FRONTEND_URLS["digital-desk"]()),
+      url: publicUrl("socia-desk", FRONTEND_URLS["digital-desk"]()),
       health: health("digital-desk"),
       detail: operatorWaiting === undefined ? (m.ops.socia.problem ?? "No data") : `${operatorWaiting} ${operatorWaiting === 1 ? "draft waits" : "drafts wait"} for an operator`,
       signIn: "Own login: email + password + TOTP",

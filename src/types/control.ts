@@ -22,6 +22,7 @@ export type SystemId =
   | "backups"
   | "ftp"
   | "ollama"
+  | "server"
   | "assignment-desk"
   | "reporter-portal"
   | "reporter-portal-cloud"

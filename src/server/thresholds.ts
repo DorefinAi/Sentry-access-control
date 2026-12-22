@@ -49,6 +49,12 @@ export interface RuleLevels {
   stuckMinMinutes: number; // Sentry's own floor on top of the backends' stuck limits (0 = take theirs)
   autoIncidentMinutes: number; // a critical alert open this long opens an incident
   opsStaleSec: number; // an ops summary older than this is not used
+  cpuWarnPct: number; // this PC: 5 min average processor use
+  memWarnPct: number;
+  diskWarnPct: number; // how full a disk may be
+  diskDownPct: number;
+  gpuWarnC: number; // graphics card temperature
+  gpuDownC: number;
 }
 
 export const RULE_DEFAULTS: RuleLevels = {
@@ -71,6 +77,12 @@ export const RULE_DEFAULTS: RuleLevels = {
   stuckMinMinutes: 0,
   autoIncidentMinutes: 5,
   opsStaleSec: 120,
+  cpuWarnPct: 90,
+  memWarnPct: 90,
+  diskWarnPct: 85,
+  diskDownPct: 95,
+  gpuWarnC: 83,
+  gpuDownC: 90,
 };
 
 const RULE_LIMITS: Record<keyof RuleLevels, [number, number]> = {
@@ -93,6 +105,12 @@ const RULE_LIMITS: Record<keyof RuleLevels, [number, number]> = {
   stuckMinMinutes: [0, 1440],
   autoIncidentMinutes: [0, 1440],
   opsStaleSec: [30, 3600],
+  cpuWarnPct: [10, 100],
+  memWarnPct: [10, 100],
+  diskWarnPct: [10, 100],
+  diskDownPct: [10, 100],
+  gpuWarnC: [30, 110],
+  gpuDownC: [30, 110],
 };
 
 type Levels = Record<GaugeId, { warnAt: number; dangerAt: number }>;

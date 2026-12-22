@@ -1481,7 +1481,7 @@ export function createPostgresStorage(opts?: PostgresStorageOptions): StorageBac
       return row ? { at: toUtcIso(row.at), message: row.message } : null;
     },
     async getLog(id) {
-      const m = /^(samvadia|socia)-(\d{1,19})$/.exec(id);
+      const m = /^(samvadia|socia|server)-(\d{1,19})$/.exec(id);
       if (m) {
         const res = await query<PgLogRow>(`SELECT ${LOG_COLUMNS} FROM ${qSchema}.logs WHERE source = $1 AND src_id = $2`, [m[1], m[2]]);
         return res.rows[0] ? toLogEntry(res.rows[0]) : null;

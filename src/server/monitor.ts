@@ -124,7 +124,7 @@ export async function probeRound(deps?: ProbeDeps): Promise<Record<SystemId, Sys
   }
   const results = await runProbes(resolvedDeps);
   const reasons = new Map<SystemId, string>();
-  for (const id of ["samvadia-api", "samvadia-worker", "socia-api", "socia-ingest", "socia-render", "socia-publish", "socia-crons", "website-push", "x-videos", "postgres", "backups", "ftp", "ollama", "assignment-desk", "reporter-portal", "reporter-portal-cloud", "digital-desk", "socia-site", "product-site", "whatsapp", "outlook", "octopus", "x"] as SystemId[]) {
+  for (const id of ["samvadia-api", "samvadia-worker", "socia-api", "socia-ingest", "socia-render", "socia-publish", "socia-crons", "website-push", "x-videos", "postgres", "backups", "ftp", "ollama", "server", "assignment-desk", "reporter-portal", "reporter-portal-cloud", "digital-desk", "socia-site", "product-site", "whatsapp", "outlook", "octopus", "x"] as SystemId[]) {
     reasons.set(id, await noDataReason(id, resolvedDeps.now));
   }
   const systems = composeSystems(results, (id) => reasons.get(id) ?? "Not measured yet");

@@ -8,7 +8,9 @@
 //   heartbeatDownSec = down) and their own checks (db -> Postgres, ftp, outlook, whatsapp,
 //   octopus, share, worker, data-files, x);
 // - this machine: the Cloudflare tunnel Windows service (sc query, read-only) and the age of the
-//   newest backup file written by digital/backup-socia-db.ps1.
+//   newest good run of the nightly backup (db/backup.ps1, its backup.log), and its processor, memory, disks
+//   and graphics card (host/host.ts);
+// - from outside: the public addresses behind both Cloudflare tunnels and the two Workers' health pages.
 // Every probe is guarded so a missing or unreachable service never crashes the probe round.
 // Then every system gets one health from the probes that cover it (composeSystems).
 import { execFile } from "node:child_process";
@@ -16,8 +18,11 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { Health, SystemId } from "@/types/control";
 import { SYSTEM_LABEL } from "@/types/people";
+import { PUBLIC_CHECKS, type PublicCheck } from "@/config/registry";
 import { BACKUP_DIR, FRONTEND_URLS, isSystemEnabled, OLLAMA_URL, resolvedSystemUrl, SYSTEM_IDS, TUNNEL_SERVICE } from "../catalog";
 import { freshSummary, opsProblem, opsState } from "../ops/pull";
+import { hostLogProblems, hostLogsStarted } from "../host/hostLogs";
+import { hostProbes, readHost } from "../host/host";
 import { OPS_SOURCES, type OpsCheck, type OpsSource, type OpsSummary } from "../ops/types";
 import { ruleThresholds, type RuleLevels } from "../thresholds";
 import { nowMs } from "../time";
@@ -52,6 +57,9 @@ export interface ProbeDeps {
   readXVideosFlag?: () => Promise<XVideosFlagState>;
   supabaseConfigured?: boolean;
   systemUrl?: (id: SystemId) => string | null;
+  backupLog?: () => Promise<string | null>; // the nightly backup's own log, null when there is none
+  publicChecks?: PublicCheck[];
+  host?: () => Promise<ProbeResult[]>;
 }
 
 // ─── Small pure pieces (tested on their own) ────────────────────────────────
@@ -146,6 +154,22 @@ export function backupProbe(files: { name: string; mtimeMs: number }[] | null, n
     reason: `${newest.name} is ${hours < 1 ? `${Math.round(hours * 60)} min` : `${hours} h`} old${hours > maxHours ? ` (over ${maxHours} h)` : ""}`,
     value: hours,
   };
+}
+
+/**
+ * The nightly backup from its own log ("2026-12-22_0315 OK   samvadia_preview 21.4 MB, ..." or "... FAIL why").
+ * Its age counts from the newest good run; a later failed run is a warning at once.
+ */
+export function backupLogProbe(log: string, now: number, maxHours: number, dir: string): ProbeResult {
+  const base = { target: "backups", label: "Newest backup", systems: ["backups" as SystemId], at: now };
+  const runs = [...log.matchAll(/^\uFEFF?(\d{4}-\d\d-\d\d)_(\d\d)(\d\d) (OK|FAIL)\s*(.*)$/gm)].map((m) => ({ at: Date.parse(`${m[1]}T${m[2]}:${m[3]}:00+05:30`), ok: m[4] === "OK", text: m[5].trim() }));
+  const good = runs.filter((r) => r.ok).at(-1);
+  if (!good) return { ...base, health: "down", reason: `No good backup in ${dir}`, value: null };
+  const hours = Math.max(0, Math.round(((now - good.at) / 3_600_000) * 10) / 10);
+  const last = runs.at(-1)!;
+  if (!last.ok) return { ...base, health: "warn", reason: `The last backup failed: ${last.text.slice(0, 200)}; the newest good one is ${hours} h old`, value: hours };
+  const age = hours > maxHours ? ` (over ${maxHours} h)` : "";
+  return { ...base, health: hours > maxHours ? "warn" : "ok", reason: `Last good backup ${hours} h ago${age}: ${good.text}`, value: hours };
 }
 
 /** Placeholder probe for Reporter Portal cloud Supabase queue lag. */
@@ -303,10 +327,26 @@ export async function runProbes(deps: ProbeDeps): Promise<ProbeResult[]> {
     );
   }
 
+  // From outside: one bad answer is asked again before it counts, so a short internet hiccup raises nothing
+  for (const c of deps.publicChecks ?? []) {
+    const ask = () => httpProbe(`http:public:${c.id}`, c.label, c.url, c.systems, deps);
+    out.push(ask().then(async (r) => (r.health === "down" ? (await new Promise((go) => setTimeout(go, 3_000)), ask()) : r)));
+  }
+
+  if (deps.host && isSystemEnabled("server")) {
+    out.push(
+      safeProbe(deps.host(), () => [{ target: "host:reading", label: "This PC", health: "unknown", reason: "This PC could not be read", systems: ["server"], value: null, at: now }]),
+    );
+  }
+
   if (isSystemEnabled("backups")) {
     out.push(
       safeProbe(
-        deps.listBackups().then((files) => backupProbe(files, now, deps.levels.backupMaxHours, BACKUP_DIR())),
+        (async () => {
+          const log = await deps.backupLog?.();
+          if (log) return backupLogProbe(log, now, deps.levels.backupMaxHours, BACKUP_DIR());
+          return backupProbe(await deps.listBackups(), now, deps.levels.backupMaxHours, BACKUP_DIR());
+        })(),
         () => ({ target: "backups", label: "Newest backup", health: "unknown", reason: `Cannot read ${BACKUP_DIR()}`, systems: ["backups"], value: null, at: now }),
       ),
     );
@@ -425,6 +465,19 @@ async function listBackups(): Promise<{ name: string; mtimeMs: number }[] | null
   }
 }
 
+async function backupLog(): Promise<string | null> {
+  return readFile(path.join(BACKUP_DIR(), "backup.log"), "utf8").catch(() => null);
+}
+
+/** This PC's readings, and whether its logs can be read. */
+async function hostRound(now: number, levels: RuleLevels): Promise<ProbeResult[]> {
+  const problems = hostLogProblems();
+  const logs: ProbeResult[] = hostLogsStarted() || problems.length
+    ? [{ target: "host:logs", label: "Server logs", health: problems.length ? "warn" : "ok", reason: problems.length ? `Cannot read ${problems.join("; ")}` : "Server logs are being read", systems: ["server"], value: null, at: now }]
+    : [];
+  return [...hostProbes(await readHost(now), levels, now), ...logs];
+}
+
 async function readDigitalXVideosFlag(): Promise<XVideosFlagState> {
   const root = process.env.SENTRY_REPOS_ROOT?.trim() || path.resolve(process.cwd(), "..");
   const envPath = path.join(root, "digital", ".env");
@@ -452,10 +505,14 @@ export async function defaultProbeDeps(now = nowMs()): Promise<ProbeDeps> {
     OPS_SOURCES.map(async (s) => [s, { configured: (await opsState(s)).configured, summary: await freshSummary(s, now), problem: await opsProblem(s, now) }] as const),
   );
   const ops = Object.fromEntries(opsEntries) as ProbeDeps["ops"];
+  const levels = await ruleThresholds();
   return {
     now,
     fetchImpl: globalThis.fetch,
-    levels: await ruleThresholds(),
+    levels,
+    backupLog,
+    publicChecks: PUBLIC_CHECKS,
+    ...(process.platform === "win32" ? { host: () => hostRound(now, levels) } : {}),
     ops,
     backendUrl,
     scQuery,

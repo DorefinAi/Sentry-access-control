@@ -10,4 +10,6 @@ export async function register() {
   startLogSync();
   const { startMonitor } = await import("./server/monitor");
   startMonitor();
+  const { startHostLogs } = await import("./server/host/hostLogs");
+  startHostLogs();
 }

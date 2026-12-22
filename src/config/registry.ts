@@ -132,6 +132,18 @@ export const SYSTEM_REGISTRY: readonly SystemRegistryEntry[] = [
     whereHint: "127.0.0.1:8300 + xvworker (XVIDEOS flag in digital/.env)",
   },
   {
+    id: "server",
+    name: "This PC (server)",
+    group: "infra",
+    port: null,
+    urlEnv: null,
+    defaultUrl: null,
+    healthPath: "",
+    repoPath: null,
+    enabled: true,
+    whereHint: "Processor, memory, disks, graphics card and the Windows logs",
+  },
+  {
     id: "postgres",
     name: "Postgres",
     group: "infra",
@@ -153,7 +165,7 @@ export const SYSTEM_REGISTRY: readonly SystemRegistryEntry[] = [
     healthPath: "",
     repoPath: null,
     enabled: true,
-    whereHint: "socia-*.dump",
+    whereHint: "Nightly dumps of both databases",
   },
   {
     id: "ftp",
@@ -300,6 +312,23 @@ export const SYSTEM_REGISTRY: readonly SystemRegistryEntry[] = [
     whereHint: "Socia (posts marked by hand in phase 1)",
   },
 ] as const;
+
+/** Addresses the newsroom uses from outside: through a Cloudflare tunnel, or a Cloudflare Worker's own health page. */
+export interface PublicCheck {
+  id: string;
+  label: string;
+  url: string;
+  systems: SystemId[];
+}
+
+export const PUBLIC_CHECKS: PublicCheck[] = [
+  { id: "samvadia-desk", label: "Samvadia desk on the internet", url: "https://samvadia.vartamaanai.com/", systems: ["assignment-desk"] },
+  { id: "samvadia-api", label: "Samvadia API on the internet", url: "https://samvadia-api.vartamaanai.com/health", systems: ["samvadia-api"] },
+  { id: "socia-desk", label: "Socia desk on the internet", url: "https://fin.sociaai.in/", systems: ["digital-desk"] },
+  { id: "socia-api", label: "Socia API on the internet", url: "https://api.sociaai.in/healthz", systems: ["socia-api"] },
+  { id: "whatsapp-worker", label: "WhatsApp Worker at Cloudflare", url: "https://wa.vartamaanai.com/health", systems: ["whatsapp"] },
+  { id: "media-worker", label: "Media Worker at Cloudflare", url: "https://media.vartamaanai.com/health", systems: ["reporter-portal-cloud"] },
+];
 
 export const REGISTRY_BY_ID: Record<SystemId, SystemRegistryEntry> = Object.fromEntries(
   SYSTEM_REGISTRY.map((entry) => [entry.id, entry]),
