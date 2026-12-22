@@ -1,6 +1,7 @@
 // "What to fix", ranked: severity first, then open before acked, then oldest first.
 // Unresolved alerts make fixes (their runbook steps); stories stuck past a stage's limit come next,
 // oldest first; open follow-ups on resolved incidents come last. Every number is from live data.
+import { storyName } from "@/lib/storyRef";
 import type { Alert, Fix, Severity } from "@/types/control";
 import { SYSTEM_LABEL } from "@/types/people";
 import { cleanEvidence } from "./evidence";
@@ -33,12 +34,12 @@ function stuckFixes(m: Moment): Omit<Fix, "rank">[] {
     .slice(0, MAX_STUCK_FIXES)
     .map(({ source, s }) => ({
       id: `fix-stuck-${source}-${s.slug}`,
-      title: `Move ${s.slug} on from ${s.stage}`,
+      title: `Move ${storyName(s.slug, s.headline)} on from ${s.stage}`,
       severity: "warning" as const,
-      impact: `${s.headline || s.slug} has waited ${s.minutes} min at ${s.stage}`,
+      impact: `${s.headline || storyName(s.slug)} has waited ${s.minutes} min at ${s.stage}`,
       why: `${SYSTEM_LABEL[source]} reports it at ${s.stage} since ${hhmm(s.since)}, longer than that stage's limit.`,
-      steps: [`Open the trace of ${s.slug} to see the last step that worked.`, `Check the system behind ${s.stage} on Systems.`, "Unblock it (decide on the desk, re-run the upload, restart the worker)."],
-      evidence: [{ kind: "trace" as const, id: s.slug, label: s.slug }],
+      steps: [`Open the trace of ${storyName(s.slug, s.headline)} to see the last step that worked.`, `Check the system behind ${s.stage} on Systems.`, "Unblock it (decide on the desk, re-run the upload, restart the worker)."],
+      evidence: [{ kind: "trace" as const, id: s.slug, label: storyName(s.slug, s.headline) }],
       alertId: null,
     }));
 }

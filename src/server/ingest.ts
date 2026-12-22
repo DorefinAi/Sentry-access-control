@@ -4,6 +4,7 @@
 // - Enforces a strict 1 MB body cap while streaming, then verifies HMAC-SHA256 before JSON.parse.
 // - Enforces a 5-minute replay window, seen-signature 409 deduplication, and monotonic collector timestamps.
 // - Validates & caps probes, systems, logs, and ops.summary, strips control chars, and redacts secrets.
+import { REF_MAX } from "@/lib/storyRef";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Health, LogEntry, LogLevel, SystemId } from "@/types/control";
 import { SYSTEM_IDS } from "./catalog";
@@ -391,7 +392,7 @@ function sanitizeOpsSummary(src: OpsSource, raw: unknown): OpsSummary {
     stuck: parsed.stuck
       .filter((s) => SAFE_ID_RE.test(s.slug.trim()))
       .map((s) => ({
-        slug: s.slug.trim().slice(0, 120),
+        slug: s.slug.trim().slice(0, REF_MAX),
         headline: cleanText(s.headline, 300),
         stage: cleanText(s.stage, 40),
         since: cleanText(s.since, 64),

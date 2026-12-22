@@ -1,6 +1,7 @@
 "use client";
 
 // Small display pieces used on every screen.
+import { hasNoSlug } from "@/lib/storyRef";
 import Link from "next/link";
 import { Box, Chip, Tooltip, Typography } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
@@ -48,6 +49,11 @@ export function Raw({ children, sx }: { children: ReactNode; sx?: SxProps<Theme>
 /** The slug is the thread through every system; it always looks the same. */
 export function Slug({ slug, link = true }: { slug: string; link?: boolean }) {
   const sx = { fontFamily: MONO_STACK, fontWeight: 600, fontSize: "0.8125rem", color: "text.primary", overflowWrap: "anywhere" } as const;
+  // A story the desk has not given a slug yet: its id is only good for the link
+  if (hasNoSlug(slug)) {
+    const none = <Box component="span" sx={{ fontSize: "0.8125rem", color: "text.secondary" }}>No slug yet</Box>;
+    return link ? <Box component={Link} href={`/trace/${encodeURIComponent(slug)}`} sx={{ color: "text.secondary" }}>{none}</Box> : none;
+  }
   if (!link) return <Box component="span" sx={sx}>{slug}</Box>;
   return (
     <Box component={Link} href={`/trace/${encodeURIComponent(slug)}`} sx={{ ...sx, textDecoration: "underline", textDecorationColor: "transparent", "&:hover": { textDecorationColor: "currentColor" } }}>

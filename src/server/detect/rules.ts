@@ -2,6 +2,7 @@
 // findings: "this is wrong right now, about this target". The engine (engine.ts) turns findings into
 // alerts, keyed by rule + target, and resolves an alert when its finding goes away. Rules never
 // write anything themselves, so each one can be tested with a plain context.
+import { storyName } from "@/lib/storyRef";
 import type { Evidence, Runbook, Severity, SystemId } from "@/types/control";
 import { SYSTEM_LABEL } from "@/types/people";
 import { systemName } from "../catalog";
@@ -296,10 +297,10 @@ export const storiesStuck: Rule = (ctx) => {
         severity: !HUMAN_STAGES.has(stage) && items.length >= 5 ? "critical" : "warning",
         title: `${plural(items.length, "story", "stories")} stuck at ${stage} in ${SYSTEM_LABEL[source]} (oldest ${oldest.minutes} min)`,
         systems,
-        evidence: [...items.slice(0, 10).map((s): Evidence => ({ kind: "trace", id: s.slug, label: s.slug })), ...systems.map(sys)],
+        evidence: [...items.slice(0, 10).map((s): Evidence => ({ kind: "trace", id: s.slug, label: storyName(s.slug, s.headline) })), ...systems.map(sys)],
         runbook: {
-          meaning: `${SYSTEM_LABEL[source]} reports ${plural(items.length, "story", "stories")} waiting at ${stage} longer than its limit. The oldest, ${oldest.slug}, has waited ${oldest.minutes} min.`,
-          checkFirst: [`Open the trace of ${oldest.slug}.`, `Is the system behind ${stage} healthy on Systems?`, "Is a person needed (desk decision, operator)?"],
+          meaning: `${SYSTEM_LABEL[source]} reports ${plural(items.length, "story", "stories")} waiting at ${stage} longer than its limit. The oldest, ${storyName(oldest.slug, oldest.headline)}, has waited ${oldest.minutes} min.`,
+          checkFirst: [`Open the trace of ${storyName(oldest.slug, oldest.headline)}.`, `Is the system behind ${stage} healthy on Systems?`, "Is a person needed (desk decision, operator)?"],
           fix: ["Unblock the stage (restart the worker, fix the upload, decide on the desk).", "The alert clears when nothing is stuck there any more."],
         },
       });

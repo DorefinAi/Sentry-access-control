@@ -1,5 +1,6 @@
 "use client";
 
+import { hasNoSlug } from "@/lib/storyRef";
 import Link from "next/link";
 import { Box, Button, Typography, useTheme } from "@mui/material";
 import { CircleCheck, CircleDashed, CircleMinus, CircleX, ScrollText } from "lucide-react";
@@ -88,7 +89,7 @@ export default function TraceView({ slug }: { slug: string }) {
   return (
     <Box sx={{ display: "grid", gap: 2 }}>
       <TraceSearch />
-      <AsyncView state={state} what={`the trace for ${slug}`} loading={<LoadingRows rows={5} height={56} />}>
+      <AsyncView state={state} what={hasNoSlug(slug) ? "the trace" : `the trace for ${slug}`} loading={<LoadingRows rows={5} height={56} />}>
         {(t) => {
           const stuck = t.state === "stuck" || t.state === "failed";
           // The first step that is not done or skipped is where the story stopped
@@ -109,9 +110,11 @@ export default function TraceView({ slug }: { slug: string }) {
                   <Typography variant="body2" color="text.secondary">
                     {[t.reporter, t.city, t.source ? `via ${SOURCE_LABELS[t.source]}` : null].filter(Boolean).join(", ")}
                   </Typography>
-                  <Button component={Link} href={`/logs?slug=${encodeURIComponent(t.slug)}&range=all`} size="small" startIcon={<ScrollText size={14} aria-hidden />}>
-                    Logs for this slug
-                  </Button>
+                  {hasNoSlug(t.slug) ? null : (
+                    <Button component={Link} href={`/logs?slug=${encodeURIComponent(t.slug)}&range=all`} size="small" startIcon={<ScrollText size={14} aria-hidden />}>
+                      Logs for this slug
+                    </Button>
+                  )}
                 </Box>
               </Box>
               <Banner t={t} />

@@ -1,6 +1,7 @@
 // Incidents, backed by StorageBackend (SQLite or Postgres). People open them by hand; the
 // detection engine opens one automatically (openedBy "auto") when a critical alert stays open,
 // and moves it to monitoring once all its alerts are resolved (detect/engine.ts).
+import { storyName } from "@/lib/storyRef";
 import type { Evidence, Incident, IncidentCreate, IncidentEvent, IncidentPatch, IncidentStatus, IncidentSummary } from "@/types/control";
 import { withDraft } from "./ai/summary";
 import { activeAlertRecords, alertRecords, getAlertRecord, saveAlert } from "./alerts";
@@ -242,7 +243,7 @@ export async function incidentMarkdown(id: string): Promise<{ filename: string; 
     `- Stories delayed: ${i.impact.storiesDelayed}`,
     `- Posts missed: ${i.impact.postsMissed}`,
     `- Minutes blind: ${i.impact.minutesBlind}`,
-    ...(i.affectedSlugs.length ? ["", "Affected stories:", "", ...i.affectedSlugs.map((s) => `- ${inline(s)}`)] : []),
+    ...(i.affectedSlugs.length ? ["", "Affected stories:", "", ...i.affectedSlugs.map((s) => `- ${inline(storyName(s))}`)] : []),
     "",
     "## Timeline (IST)",
     "",

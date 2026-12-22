@@ -2,6 +2,7 @@
 // API client (same key, actor and error rules as People and logs). Every answer is checked: a
 // summary without its required lists is refused (a 502 with a plain reason); single bad items in
 // a list are dropped. Free text is redacted again and cut to size.
+import { storyRef } from "@/lib/storyRef";
 import type { QueueStat } from "@/types/control";
 import { SYSTEM_LABEL } from "@/types/people";
 import { HttpError } from "../http";
@@ -103,8 +104,9 @@ function readHourly(v: unknown): OpsHour[] {
 }
 
 function readStuck(s: Record<string, unknown>): OpsStuck | null {
-  if (typeof s.slug !== "string" || !s.slug || typeof s.stage !== "string" || !isTime(s.since)) return null;
-  return { slug: s.slug.slice(0, 120), headline: str(s.headline, 300) ?? "", stage: s.stage.slice(0, 40), since: s.since, minutes: count(s.minutes) };
+  const ref = storyRef(s.slug, s.id);
+  if (!ref || typeof s.stage !== "string" || !isTime(s.since)) return null;
+  return { slug: ref, headline: str(s.headline, 300) ?? "", stage: s.stage.slice(0, 40), since: s.since, minutes: count(s.minutes) };
 }
 
 function readQueue(q: Record<string, unknown>): QueueStat | null {
@@ -152,10 +154,12 @@ export async function fetchStories(source: OpsSource, opts: { q?: string; date?:
   if (!isRecord(body) || !Array.isArray(body.items)) throw bad(source, "a story search");
   return keep(
     list(body.items),
-    (i) =>
-      typeof i.slug === "string" && i.slug && isTime(i.receivedAt)
-        ? { slug: i.slug.slice(0, 120), headline: str(i.headline, 300) ?? "", receivedAt: i.receivedAt, stage: str(i.stage, 40), state: state(i.state) }
-        : null,
+    (i) => {
+      const ref = storyRef(i.slug, i.id);
+      return ref && isTime(i.receivedAt)
+        ? { slug: ref, headline: str(i.headline, 300) ?? "", receivedAt: i.receivedAt, stage: str(i.stage, 40), state: state(i.state) }
+        : null;
+    },
     50,
   );
 }
@@ -169,7 +173,8 @@ export async function fetchStory(source: OpsSource, slug: string, fetchImpl?: ty
     if (e instanceof HttpError && e.status === 404 && e.code === "not_found") return null;
     throw e;
   }
-  if (!isRecord(body) || typeof body.slug !== "string" || !Array.isArray(body.steps)) throw bad(source, "a story");
+  const ref = isRecord(body) ? storyRef(body.slug, body.id) : null;
+  if (!isRecord(body) || !ref || !Array.isArray(body.steps)) throw bad(source, "a story");
   const steps = keep(
     list(body.steps),
     (s): OpsStoryStep | null =>
@@ -186,7 +191,7 @@ export async function fetchStory(source: OpsSource, slug: string, fetchImpl?: ty
     40,
   );
   return {
-    slug: body.slug.slice(0, 120),
+    slug: ref,
     headline: str(body.headline, 300) ?? "",
     reporter: str(body.reporter, 120),
     city: str(body.city, 120),

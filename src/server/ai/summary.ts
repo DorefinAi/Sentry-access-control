@@ -1,6 +1,7 @@
 // Written text from static templates (no AI yet: model "static"). Each template prints only numbers
 // from the real facts it is given (ops summaries, alerts, incidents, log counts), and every summary
 // is checked by verifyNumbers against those same facts.
+import { storyName } from "@/lib/storyRef";
 import type { AiSummary, Alert, Evidence, Incident } from "@/types/control";
 import { SYSTEM_LABEL } from "@/types/people";
 import { systemName } from "../catalog";
@@ -96,7 +97,7 @@ export function incidentDraft(i: IncidentRecord, generatedAt: string): AiSummary
   ].filter(Boolean);
   const evidence: Evidence[] = [
     ...i.alertIds.map((id) => ({ kind: "alert" as const, id, label: id })),
-    ...i.affectedSlugs.map((slug) => ({ kind: "trace" as const, id: slug, label: slug })),
+    ...i.affectedSlugs.map((slug) => ({ kind: "trace" as const, id: slug, label: storyName(slug) })),
   ];
   // Title, cause and fix are the incident's own text (people can edit them), so they are quoted as-is.
   const facts: Facts = {

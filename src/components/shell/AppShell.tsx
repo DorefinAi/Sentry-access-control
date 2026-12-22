@@ -4,6 +4,7 @@
 // Pipelines, Incidents & Alerts, Trace, Changes, Access & People, Settings),
 // light-first top bar (breadcrumb, search, 1h/24h/7d time range, Refresh,
 // notifications, theme toggle, Ask), and footer event ticker.
+import { storyName } from "@/lib/storyRef";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Box, Button, Drawer, IconButton, InputAdornment, OutlinedInput, Tooltip, Typography } from "@mui/material";
@@ -120,7 +121,7 @@ function breadcrumbParts(pathname: string): { label: string; href?: string }[] {
   if (pathname.startsWith("/notifications")) return [{ label: "Incidents & Alerts", href: "/alerts" }, { label: "Notifications" }];
   if (pathname.startsWith("/trace/")) {
     const slug = decodeURIComponent(pathname.slice("/trace/".length));
-    return [{ label: "Trace", href: "/trace" }, { label: slug }];
+    return [{ label: "Trace", href: "/trace" }, { label: storyName(slug) }];
   }
   if (pathname.startsWith("/trace")) return [{ label: "Trace" }];
   if (pathname.startsWith("/changes")) return [{ label: "Changes" }];

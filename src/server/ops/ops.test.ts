@@ -153,6 +153,25 @@ await test("when the day turns over, yesterday's final summary is read once", as
   assert.ok((await pull.opsDates()).includes("2026-11-21"));
 });
 
+await test("a story without a slug is kept in the stuck list, the search and the trace, by its id", async () => {
+  const { fetchStories, fetchStory, readSummary } = await import("./client");
+  const { hasNoSlug, storyName, storyRef } = await import("@/lib/storyRef");
+  const id = "2b3eb94d-1451-4d3b-8361-edfba25a447a";
+  const s = readSummary("samvadia", { checks: [], stages: [], processes: [], flow: {}, stuck: [
+    { id, slug: null, headline: "Boat overturns", stage: "desk", since: "2026-12-22T09:18:00+05:30", minutes: 130 },
+    { slug: null, headline: "from an older backend", stage: "desk", since: "2026-12-22T09:18:00+05:30", minutes: 130 }] });
+  assert.deepEqual(s.stuck.map((x) => [x.slug, x.minutes]), [[id, 130]]);
+  const list = fake(() => ({ status: 200, body: { items: [{ id, slug: null, headline: "Boat overturns", receivedAt: "2026-12-22T09:18:00+05:30", stage: "desk", state: "stuck" }] } }));
+  assert.deepEqual((await fetchStories("samvadia", { q: "boat", fetchImpl: list.f })).map((h) => h.slug), [id]);
+  const one = fake(() => ({ status: 200, body: { id, slug: null, headline: "Boat overturns", state: "stuck", stuckAt: "desk", steps: [] } }));
+  assert.equal((await fetchStory("samvadia", id, one.f))?.slug, id);
+  assert.equal(storyName(id, "Boat overturns"), "Boat overturns");
+  assert.equal(storyName(id), "Story without a slug");
+  assert.equal(storyName("221226_UDR_NAV"), "221226_UDR_NAV");
+  assert.equal(storyRef(null, "not-an-id"), null);
+  assert.equal(hasNoSlug("22-12-26_Jpr"), false);
+});
+
 await test("a story is joined across both backends by slug, with its log lines as evidence", async () => {
   transaction((d) => {
     const ins = d.prepare("INSERT INTO logs (source, src_id, at_ms, at, system, level, logger, message, slug, item_id, fields) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL)");

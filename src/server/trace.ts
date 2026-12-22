@@ -2,6 +2,7 @@
 // slug: Samvadia's steps (intake to Octopus) first, then Socia's (ingest to X), since Socia keeps
 // the Samvadia slug. The story's own log lines (slug set on the line) are added to the steps as
 // evidence, and unresolved alerts that name the story are added to the step that is stuck.
+import { REF_MAX } from "@/lib/storyRef";
 import type { Evidence, LogEntry, SystemId, Trace, TraceSearchHit, TraceSearchResult, TraceStep } from "@/types/control";
 import { SYSTEM_LABEL } from "@/types/people";
 import { listAlerts } from "./alerts";
@@ -104,7 +105,7 @@ export function attachLogs(steps: TraceStep[], logs: LogEntry[]): void {
 
 export async function getTrace(slug: string, fetchImpl?: typeof fetch): Promise<Trace> {
   const clean = slug.trim();
-  if (!clean || clean.length > 120) throw notFound(`No story with slug ${slug}.`);
+  if (!clean || clean.length > REF_MAX) throw notFound(`No story with slug ${slug}.`);
   const sources = await configured();
   const errors: string[] = [];
   const found: [OpsSource, OpsStory][] = [];

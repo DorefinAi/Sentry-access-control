@@ -1,6 +1,7 @@
 // The "Ask" panel. It matches the question to an intent and answers from the same live server
 // functions the screens use (no AI yet). A QwenAssistant (Ollama tool calling) can implement the
 // same interface later.
+import { hasNoSlug, storyName } from "@/lib/storyRef";
 import type { ChatMessage, ChatRequest, ChatResponse, Evidence } from "@/types/control";
 import { listAlerts } from "../alerts";
 import { cleanEvidence } from "../evidence";
@@ -159,7 +160,7 @@ async function trace(slug?: string): Promise<Answer> {
   const problem = t.steps.find((s) => s.state === "failed") ?? t.steps.find((s) => s.state === "waiting");
   const stateWord = { done: "done", on_track: "on track", stuck: "stuck", failed: "failed" }[t.state];
   const lines = [
-    `**${t.slug}**: ${t.headline}`,
+    hasNoSlug(t.slug) ? `**${t.headline || storyName(t.slug)}** (no slug yet)` : `**${t.slug}**: ${t.headline}`,
     `State: **${stateWord}**${t.stuckAt ? ` at ${t.stuckAt}` : ""}.`,
     ...(last ? [`- Last done: ${last.stage} at ${hhmm(last.at!)}${last.detail ? ` (${last.detail})` : ""}`] : []),
     ...(problem ? [`- ${problem.state === "failed" ? "Failed" : "Waiting"}: ${problem.stage}${problem.detail ? ` (${problem.detail})` : ""}`] : []),
