@@ -9,6 +9,8 @@ import { ist, ms } from "../time";
 import { evaluate, isBlind, type Blind, type DetectContext, type Finding } from "./rules";
 
 export const CLEAR_ROUNDS = 3;
+/** An alert not looked at for this long (Sentry was off) starts its "critical for" clock again. */
+const WATCH_GAP_MS = 10 * 60_000;
 const NOT_BLIND: Blind = { rules: new Set(), sources: new Set() };
 
 export const AUTO = "sentry"; // who the engine writes as in notes and timelines
@@ -40,7 +42,8 @@ export async function applyFindings(findings: Finding[], now: number, blind: Bli
     const evidence = cleanEvidence(f.evidence);
     const existing = active.get(key);
     if (existing) {
-      const becameCritical = f.severity === "critical" && existing.severity !== "critical";
+      const unwatched = now - ms(existing.lastSeenAt) > WATCH_GAP_MS;
+      const becameCritical = f.severity === "critical" && (existing.severity !== "critical" || unwatched);
       Object.assign(existing, { title: f.title, severity: f.severity, systems: f.systems, evidence, runbook: f.runbook, lastSeenAt: at, clearRounds: 0 });
       if (becameCritical) existing.criticalSince = at;
       await saveAlert(existing);
@@ -104,8 +107,9 @@ export async function autoIncidents(now: number, levels: Pick<RuleLevels, "autoI
   const opened: string[] = [];
   const monitoring: string[] = [];
   const active = await activeAlertRecords();
+  // Only what this round still saw: an alert left over from before Sentry was off proves nothing about now
   const due = active
-    .filter((a) => a.severity === "critical" && !a.incidentId && now - ms(a.criticalSince ?? a.firedAt) >= levels.autoIncidentMinutes * 60_000)
+    .filter((a) => a.severity === "critical" && !a.incidentId && a.lastSeenAt === at && now - ms(a.criticalSince ?? a.firedAt) >= levels.autoIncidentMinutes * 60_000)
     .sort((a, b) => ms(a.firedAt) - ms(b.firedAt));
 
   for (const alert of due) {

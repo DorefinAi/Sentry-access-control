@@ -328,7 +328,7 @@ export default function LogsView() {
           </Typography>
           <FormControlLabel
             control={<Switch size="small" checked={filters.noise} onChange={(e) => setFilters({ noise: e.target.checked })} />}
-            label={<Typography variant="body2">Request lines</Typography>}
+            label={<Typography variant="body2">Request lines (last 24 h)</Typography>}
             sx={{ mr: 0.5 }}
           />
           {focus && first.data && !focusLoaded ? (

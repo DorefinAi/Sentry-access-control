@@ -64,7 +64,8 @@ if ($Install) {
 }
 
 if (Get-Ours $Pid1 $WatchMatch) { Write-Host "Sentry's watchdog is already running."; exit 0 }
-if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { Write-Host "Port $Port is already in use; not starting a second Sentry."; exit 1 }
+# Only addresses Sentry itself would use: "tailscale serve" listens on the same port number on the tailnet address
+if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -in "127.0.0.1", "0.0.0.0", "::", "::1" }) { Write-Host "Port $Port is already in use; not starting a second Sentry."; exit 1 }
 if (-not (Test-Path (Join-Path $Root ".next\BUILD_ID"))) { Write-Host "Not built yet: run npm run build first."; exit 1 }
 $w = Start-Process powershell.exe -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$Root\start-sentry.ps1`"", "-Run" -WindowStyle Hidden -PassThru
 Set-Content $Pid1 $w.Id

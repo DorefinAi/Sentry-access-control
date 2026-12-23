@@ -8,6 +8,7 @@ import { systemName } from "../catalog";
 import { cleanEvidence } from "../evidence";
 import type { IncidentRecord } from "../incidents";
 import type { LogStats } from "../logs";
+import { stuckTotal } from "../ops/stuck";
 import type { OpsSummary } from "../ops/types";
 import { hhmm } from "../time";
 import { verifyNumbers, type Facts } from "./verifyNumbers";
@@ -49,18 +50,19 @@ export function dayNarrative(f: DayFacts, generatedAt: string): AiSummary {
   if (f.today) lines.push(open.length ? `**${headlineFor(f.alerts)}.**` : "**All good right now.**");
 
   const s = f.samvadia;
+  const [stuckS, stuckX] = [f.samvadia, f.socia].map((b) => stuckTotal(b, b ? Date.parse(b.generatedAt) : 0));
   if (s) {
     const b = s.flow.bySource;
     lines.push(
       `${plural(s.flow.storiesIn, "story", "stories")} came in${f.today ? " today" : ""} (${b.whatsapp} WhatsApp, ${b.outlook} Outlook, ${b.portal} portal); ${s.flow.approved} approved, ${s.flow.rejected} rejected, ${s.flow.inFeed} in the feed and ${s.flow.collected} collected by Octopus.` +
         (s.flow.medianMinutesToFeed !== null ? ` Median time to feed ${f.today ? "is" : "was"} ${s.flow.medianMinutesToFeed} min.` : ""),
     );
-    if (s.stuck.length) lines.push(`${plural(s.stuck.length, "story is", "stories are")} stuck in Samvadia.`);
+    if (stuckS.count) lines.push(`${stuckS.about ? "About " : ""}${plural(stuckS.count, "story is", "stories are")} stuck in Samvadia.`);
   }
   const x = f.socia;
   if (x) {
     lines.push(`Socia took in ${plural(x.flow.storiesIn, "breaking story", "breaking stories")}; ${x.flow.posts} marked posted on X, ${x.flow.recalled} recalled.`);
-    if (x.stuck.length) lines.push(`${plural(x.stuck.length, "item is", "items are")} stuck in Socia.`);
+    if (stuckX.count) lines.push(`${stuckX.about ? "About " : ""}${plural(stuckX.count, "item is", "items are")} stuck in Socia.`);
   }
   for (const p of f.problems) lines.push(p);
   if (open.length) {
@@ -71,7 +73,7 @@ export function dayNarrative(f: DayFacts, generatedAt: string): AiSummary {
   if (lines.length === (f.today ? 1 : 0)) lines.push(`Sentry has no numbers for ${f.date}.`);
 
   const facts: Facts = {
-    values: { samvadia: s && { flow: s.flow, stuck: s.stuck.length }, socia: x && { flow: x.flow, stuck: x.stuck.length }, needYou: open.length },
+    values: { samvadia: s && { flow: s.flow, stuck: stuckS.count }, socia: x && { flow: x.flow, stuck: stuckX.count }, needYou: open.length },
     quotable: [f.date, ...open.map((a) => a.title), ...f.problems, ...f.incidents.flatMap((i) => [i.id, i.title])],
   };
   return makeSummary(lines.join(" "), evidence, facts, generatedAt);

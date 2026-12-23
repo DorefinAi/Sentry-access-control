@@ -4,6 +4,7 @@
 // A backend Sentry cannot read gives "unknown" stages with the reason, never numbers.
 import type { Alert, Health, Pipeline, PipelineId, PipelineStage, SystemId } from "@/types/control";
 import type { Moment } from "./moment";
+import { stuckByStage } from "./ops/stuck";
 import type { OpsSource } from "./ops/types";
 import { worst } from "./systems";
 
@@ -71,14 +72,14 @@ export function buildPipelines(m: Moment): Pipeline[] {
       if (!st) {
         return { id: spec.id, label: spec.label, health: "unknown", count: 0, countLabel: "not reported", systems: spec.systems, note: "The backend does not report this stage." };
       }
-      const stuck = summary.stuck.filter((s) => s.stage === spec.id);
+      const stuck = stuckByStage(summary, m.atMs).find((s) => s.stage === spec.id);
       const notes = [
         st.waiting ? `${st.waiting} waiting${st.oldestWaitingAt ? `, oldest ${minutesSince(st.oldestWaitingAt, m.atMs)} min` : ""}` : null,
         st.failed ? `${st.failed} failed today` : null,
-        stuck.length ? `${stuck.length} stuck over the limit` : null,
+        stuck ? `${stuck.about ? "about " : ""}${stuck.count} stuck over the limit` : null,
         st.note,
       ].filter(Boolean);
-      const own: Health = stuck.length || st.failed ? "warn" : "ok";
+      const own: Health = stuck || st.failed ? "warn" : "ok";
       return {
         id: spec.id,
         label: spec.label,

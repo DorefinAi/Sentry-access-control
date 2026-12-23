@@ -963,6 +963,10 @@ const sqliteLogsStore: LogsStore = {
   async pruneLogs(beforeMs) {
     return Number(sqliteDbStore.open().prepare("DELETE FROM logs WHERE at_ms < ?").run(beforeMs).changes);
   },
+  async pruneNoise(beforeMs) {
+    const sql = `DELETE FROM logs WHERE at_ms < ? AND level IN ('info', 'debug') AND message IN (${NOISE_MESSAGES.map(() => "?").join(", ")})`;
+    return Number(sqliteDbStore.open().prepare(sql).run(beforeMs, ...NOISE_MESSAGES).changes);
+  },
   async ensureLogSource(source) {
     const d = sqliteDbStore.open();
     d.prepare("INSERT OR IGNORE INTO log_sources (source) VALUES (?)").run(source);

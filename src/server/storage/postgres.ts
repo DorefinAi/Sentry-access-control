@@ -1502,6 +1502,10 @@ export function createPostgresStorage(opts?: PostgresStorageOptions): StorageBac
       const res = await query(`DELETE FROM ${qSchema}.logs WHERE at_ms < $1`, [beforeMs]);
       return res.rowCount ?? 0;
     },
+    async pruneNoise(beforeMs) {
+      const res = await query(`DELETE FROM ${qSchema}.logs WHERE at_ms < $1 AND level IN ('info', 'debug') AND message = ANY($2::text[])`, [beforeMs, NOISE_MESSAGES]);
+      return res.rowCount ?? 0;
+    },
     async ensureLogSource(source): Promise<LogSourceRecord> {
       await query(`INSERT INTO ${qSchema}.log_sources (source) VALUES ($1) ON CONFLICT (source) DO NOTHING`, [source]);
       const res = await query<{

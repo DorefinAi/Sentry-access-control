@@ -13,7 +13,7 @@ import { logsLive } from "./logSync";
 import { latestProbes } from "./monitor";
 import { dailyAt, dailySlowest, dailySummary, freshSummary, opsDates, opsProblem, opsState } from "./ops/pull";
 import { OPS_SOURCES, type OpsSource, type OpsSummary } from "./ops/types";
-import { healthDates, uptimePct } from "./probes/health";
+import { healthDates, uptimeOver } from "./probes/health";
 import { storage } from "./storage";
 import { dayStartMs, hhmm, istDate, nowIso, nowMs, todayIst } from "./time";
 
@@ -76,11 +76,11 @@ export async function dailyReport(date: string): Promise<DailyReport> {
   const soc = facts.socia;
 
   const [uptimeRaw, logErrors, slowestRaw] = await Promise.all([
-    Promise.all(allSystemInfo().map(async (s) => ({ system: s.id as SystemId, name: s.name, pct: await uptimePct(s.id, start, end) }))),
+    Promise.all(allSystemInfo().map(async (s) => ({ system: s.id as SystemId, name: s.name, ...(await uptimeOver(s.id, start, end)) }))),
     errorsPerBucket(start, start + DAY, 3_600_000),
     Promise.all(OPS_SOURCES.map((s) => dailySlowest(s, date))),
   ]);
-  const uptime = uptimeRaw.filter((u): u is { system: SystemId; name: string; pct: number } => u.pct !== null);
+  const uptime = uptimeRaw.filter((u): u is { system: SystemId; name: string; pct: number; watchedPct: number } => u.pct !== null);
 
   const failures = new Map<string, number>();
   for (const s of [sam, soc]) for (const f of s?.failures ?? []) failures.set(f.label, (failures.get(f.label) ?? 0) + f.count);

@@ -140,7 +140,7 @@ await test("stories-stuck: one alert per backend and stage, critical from 5 stor
   const machine = await rules.storiesStuck(ctx({ ops: { samvadia: { configured: true, summary: summary({ stuck: stuck(5, "ftp") }), problem: null }, socia: { configured: true, summary: summary({ stuck: stuck(6, "operator") }), problem: null } } }));
   assert.deepEqual(machine.map((x) => [x.target, x.severity]), [["samvadia:ftp", "critical"], ["socia:operator", "warning"]]);
   assert.match(f[0].title, /2 stories stuck at ftp in .* \(oldest 41 min\)/);
-  assert.deepEqual(f[0].evidence.filter((e) => e.kind === "trace").map((e) => e.id), ["Sftp0", "Sftp1"]);
+  assert.deepEqual(f[0].evidence.filter((e) => e.kind === "trace").map((e) => e.id), ["Sftp1", "Sftp0"], "oldest first");
   assert.equal((await rules.storiesStuck(ctx({ levels: { ...RULE_DEFAULTS, stuckMinMinutes: 45 }, ops: { samvadia: { configured: true, summary: summary({ stuck: stuck(2, "ftp") }), problem: null }, socia: { configured: false, summary: null, problem: null } } }))).length, 0);
 });
 
@@ -155,6 +155,45 @@ await test("a rule that throws does not stop the others", async () => {
   const { findings, blind } = await rules.evaluate(ctx({ errorCounts: () => { throw new Error("db gone"); }, probes: [probe("backups", "warn", { value: 30 })] }));
   assert.deepEqual(findings.map((x) => x.ruleId), ["backup-old"]);
   assert.ok(blind.rules.has("error-spike"), "the rule that threw could not be evaluated");
+});
+
+const opsOf = (over: Partial<Summary>) => ({ samvadia: { configured: true, summary: summary(over), problem: null }, socia: { configured: false, summary: null, problem: null } });
+const stage = (id: string, waiting: number, waitedMin: number, stuck?: number) => ({
+  id, count: 0, waiting, oldestWaitingAt: waiting ? new Date(NOW - waitedMin * MIN).toISOString() : null, failed: 0, note: null, ...(stuck === undefined ? {} : { stuck }),
+});
+const deskList = (n: number) => Array.from({ length: n }, (_, i) => ({ slug: `D${i}`, headline: "", stage: "desk", since: new Date(NOW - 5000 * MIN).toISOString(), minutes: 5000 - i }));
+
+await test("stories-stuck: a full list from an older backend is topped up from the waiting counts", async () => {
+  const f = await rules.storiesStuck(ctx({ ops: opsOf({ stuck: deskList(50), stages: [stage("desk", 9222, 5000), stage("ftp", 3, 4), stage("feed", 1, 27000)] }) }));
+  assert.deepEqual(f.map((x) => x.target), ["samvadia:desk", "samvadia:feed"], "ftp's 3 are inside its limit");
+  assert.match(f[0].title, /^About 9222 stories stuck at desk in .* \(oldest 3 days\)/);
+  assert.match(f[1].title, /^1 story stuck at feed in .* \(oldest 19 days\)/);
+  assert.doesNotMatch(f[1].runbook.meaning, /undefined/);
+});
+
+await test("stories-stuck: the backend's own true count wins (contract 1.2)", async () => {
+  const f = await rules.storiesStuck(ctx({ ops: opsOf({ stuck: deskList(50), stages: [stage("desk", 9222, 5000, 9180), stage("feed", 1, 27000, 0)] }) }));
+  assert.deepEqual(f.map((x) => x.title.split(" in ")[0]), ["9180 stories stuck at desk"]);
+  const few = await rules.storiesStuck(ctx({ ops: opsOf({ stuck: deskList(2), stages: [stage("desk", 40, 5000)] }) }));
+  assert.match(few[0].title, /^2 stories/, "a list that is not full is already the truth");
+});
+
+await test("log-watch: a file waiting in Cloudflare and stories the website never got raise alerts", async () => {
+  const at = new Date(NOW - 20 * MIN).toISOString();
+  const lines: Record<string, { n: number; last: { id: string; at: string; message: string } }> = {};
+  const run = () => rules.evaluate(ctx({ probes: [probe("http:x", "ok")], logLines: (_s, text) => Object.entries(lines).find(([k]) => k.includes(text))?.[1] ?? { n: 0, last: null } })).then((r) => r.findings.filter((x) => x.ruleId === "log-watch"));
+  assert.deepEqual(await run(), []);
+  const waiting = (h: number) => `media edge: a reporter's file has waited ${h} hours in Cloudflare without reaching the drive`;
+  lines[waiting(96.3)] = { n: 3, last: { id: "samvadia-9", at, message: waiting(96.3) } };
+  lines["story send failed; not retried: gave up"] = { n: 6, last: { id: "server-7", at, message: "x" } };
+  const f = await run();
+  assert.deepEqual(f.map((x) => [x.target, x.severity]), [["samvadia-api:file-waiting", "warning"], ["website-push:send-failed", "warning"]]);
+  assert.match(f[0].title, /waited 4 days/);
+  assert.match(f[1].title, /^6 stories did not reach the website/);
+  delete lines[waiting(96.3)];
+  lines[waiting(121)] = { n: 1, last: { id: "samvadia-9", at, message: waiting(121) } };
+  assert.equal((await run())[0].severity, "critical", "two days before Cloudflare deletes it");
+  assert.ok(rules.isBlind({ rules: new Set(), sources: new Set(), logSources: new Set(["samvadia"]) }, "log-watch", "samvadia-api:file-waiting"), "logs behind: the alert stays");
 });
 
 // ─── The engine ─────────────────────────────────────────────────────────────
@@ -265,6 +304,27 @@ await test("ack and notes persist in the database across a restart", async () =>
   // Acked still counts as unresolved: it is refreshed, not fired again
   clock += MIN;
   assert.equal((await engine.runDetection(down())).fired.length, 0);
+});
+
+await test("Sentry was off: a critical alert from before does not open an incident by itself", async () => {
+  const before = (await incidents.listIncidents()).length;
+  const old = () => ctx({ probes: [probe("http:socia-worker", "down", { systems: ["socia-ingest"] })] });
+  await engine.runDetection(old());
+  clock += MIN;
+  await engine.runDetection(old());
+  const saved = clock;
+  clock += 6 * 60 * MIN; // off for six hours; the service is fine when Sentry is back
+  assert.equal((await engine.runDetection(clear())).incidentsOpened.length, 0, "not seen this round");
+  clock += MIN;
+  assert.equal((await engine.runDetection(old())).incidentsOpened.length, 0, "down again: the 5 minutes start now");
+  clock += 4 * MIN;
+  assert.equal((await engine.runDetection(old())).incidentsOpened.length, 0);
+  assert.equal((await incidents.listIncidents()).length, before);
+  for (let i = 0; i < 3; i++) {
+    clock += MIN;
+    await engine.runDetection(clear());
+  }
+  clock = saved;
 });
 
 await test("replay: alerts and incidents as they stood at an earlier moment", async () => {

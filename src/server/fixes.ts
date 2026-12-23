@@ -19,7 +19,7 @@ function fixForAlert(a: Alert, m: Moment): Omit<Fix, "rank"> {
     id: `fix-${a.id}`,
     title: a.runbook.fix[0] ?? a.title,
     severity: a.severity,
-    impact: slugs ? `${a.title}; ${slugs} ${slugs === 1 ? "story" : "stories"} held up` : a.title,
+    impact: slugs && a.ruleId !== "stories-stuck" ? `${a.title}; ${slugs} ${slugs === 1 ? "story" : "stories"} held up` : a.title,
     why: `${a.runbook.meaning} Open since ${hhmm(a.firedAt)} (${openMin} min)${a.state === "acked" ? ", acked" : ""}.`,
     steps: [...a.runbook.checkFirst, ...a.runbook.fix],
     evidence: [{ kind: "alert", id: a.id, label: a.id }, ...a.evidence],

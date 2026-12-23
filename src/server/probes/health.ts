@@ -27,8 +27,13 @@ export function spansBetween(target: string, fromMs: number, toMs: number): Prom
   return storage().health.spansBetween(target, fromMs, toMs);
 }
 
-/** Percent of watched time in [fromMs, toMs] that was up (ok or warn); null when nothing was watched. */
-export async function uptimePct(target: string, fromMs: number, toMs: number): Promise<number | null> {
+export interface Uptime {
+  pct: number | null; // percent of the watched time that was up (ok or warn); null when nothing was watched
+  watchedPct: number; // how much of the window Sentry watched at all
+}
+
+/** Uptime over [fromMs, toMs], with how much of it was watched: 100% of ten minutes is not a good day. */
+export async function uptimeOver(target: string, fromMs: number, toMs: number): Promise<Uptime> {
   let up = 0;
   let down = 0;
   for (const s of await spansBetween(target, fromMs, toMs)) {
@@ -36,8 +41,12 @@ export async function uptimePct(target: string, fromMs: number, toMs: number): P
     if (s.health === "ok" || s.health === "warn") up += len;
     else if (s.health === "down") down += len;
   }
-  if (up + down === 0) return null;
-  return Math.round((up / (up + down)) * 10_000) / 100;
+  if (up + down === 0) return { pct: null, watchedPct: 0 };
+  return { pct: Math.round((up / (up + down)) * 10_000) / 100, watchedPct: Math.min(100, Math.round(((up + down) / (toMs - fromMs)) * 1000) / 10) };
+}
+
+export async function uptimePct(target: string, fromMs: number, toMs: number): Promise<number | null> {
+  return (await uptimeOver(target, fromMs, toMs)).pct;
 }
 
 /** The health recorded at moment t, if Sentry was watching then. */
@@ -73,30 +82,30 @@ export interface Streak {
   lastOutage: Outage | null;
 }
 
-/** The current up streak at t, the longest in the last 30 days, and the last outage. */
+/** A longer hole than this between samples means Sentry was off: nobody can say the target stayed up. */
+const UNWATCHED_MS = 15 * 60_000;
+
+/** The current up streak at t, the longest in the last 30 days, and the last outage. Streaks never cross a time Sentry was off. */
 export async function streakAt(target: string, t: number): Promise<Streak> {
   const from = t - 30 * DAY;
   const spans = await spansBetween(target, from, t);
   if (!spans.length) return { known: false, upSince: ist(t), streakSec: 0, longestStreakSec: 0, lastOutage: null };
-  const downs = await outages(target, from, t);
-  const firstKnown = Math.max(spans[0].fromMs, from);
-  const last = downs.at(-1) ?? null;
-  if (last && last.to === null) {
-    return { known: true, upSince: ist(t), streakSec: 0, longestStreakSec: longest(downs, firstKnown, 0), lastOutage: last };
+  const lastOutage = (await outages(target, from, t)).at(-1) ?? null;
+  let start: number | null = null; // of the streak being walked
+  let end = 0;
+  let longest = 0;
+  for (const s of spans) {
+    const a = Math.max(s.fromMs, from);
+    if (start !== null && (s.health === "down" || a - end > UNWATCHED_MS)) {
+      longest = Math.max(longest, end - start);
+      start = null;
+    }
+    if (s.health !== "down") start ??= a;
+    end = Math.min(s.toMs, t);
   }
-  const upSinceMs = last ? Date.parse(last.to!) : firstKnown;
-  const streakSec = Math.max(0, Math.round((t - upSinceMs) / 1000));
-  return { known: true, upSince: ist(upSinceMs), streakSec, longestStreakSec: longest(downs, firstKnown, streakSec), lastOutage: last };
-}
-
-function longest(downs: Outage[], firstKnown: number, current: number): number {
-  let best = current;
-  let prevEnd = firstKnown;
-  for (const d of downs) {
-    best = Math.max(best, Math.round((Date.parse(d.from) - prevEnd) / 1000));
-    if (d.to) prevEnd = Date.parse(d.to);
-  }
-  return best;
+  if (start === null) return { known: true, upSince: ist(t), streakSec: 0, longestStreakSec: Math.round(longest / 1000), lastOutage };
+  if (t - end <= UNWATCHED_MS) end = t;
+  return { known: true, upSince: ist(start), streakSec: Math.round((end - start) / 1000), longestStreakSec: Math.round(Math.max(longest, end - start) / 1000), lastOutage };
 }
 
 /** The earliest sample at or after fromMs (any target), or null. */

@@ -129,9 +129,10 @@ export function parsePino(text: string, s: Service): LogInsertRow[] {
   for (const line of text.split(/\r?\n/)) {
     if (!line.startsWith("{")) continue;
     try {
-      const j = JSON.parse(line) as { level?: unknown; time?: unknown; msg?: unknown; err?: { message?: unknown } };
+      const j = JSON.parse(line) as { level?: unknown; time?: unknown; msg?: unknown; err?: { message?: unknown }; error?: unknown };
       if (typeof j.level !== "number" || j.level < 40 || typeof j.time !== "number") continue;
-      const detail = typeof j.err?.message === "string" ? `: ${j.err.message}` : "";
+      const why = typeof j.err?.message === "string" ? j.err.message : typeof j.error === "string" ? j.error : "";
+      const detail = why ? `: ${why}` : "";
       out.push(row(j.time, lineId(j.time, 5, hash8(line)), s.system, j.level >= 50 ? "error" : "warn", s.name, `${typeof j.msg === "string" && j.msg ? j.msg : "(no message)"}${detail}`));
     } catch {
       // the first line of a tail is usually cut in half

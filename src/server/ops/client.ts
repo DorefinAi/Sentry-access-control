@@ -75,7 +75,15 @@ function readCheck(c: Record<string, unknown>): OpsCheck | null {
 
 function readStage(s: Record<string, unknown>): OpsStage | null {
   if (typeof s.id !== "string" || !s.id) return null;
-  return { id: s.id.slice(0, 40), count: count(s.count), waiting: count(s.waiting), oldestWaitingAt: time(s.oldestWaitingAt), failed: count(s.failed), note: safe(s.note, 200) };
+  return {
+    id: s.id.slice(0, 40),
+    count: count(s.count),
+    waiting: count(s.waiting),
+    oldestWaitingAt: time(s.oldestWaitingAt),
+    failed: count(s.failed),
+    ...(typeof s.stuck === "number" ? { stuck: count(s.stuck) } : {}),
+    note: safe(s.note, 200),
+  };
 }
 
 function readFlow(f: unknown): OpsFlow {

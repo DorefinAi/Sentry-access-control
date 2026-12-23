@@ -222,6 +222,8 @@ export interface LogsStore {
   getLog(id: string): Promise<LogEntry | null>;
   insertLogs(source: string, rows: LogInsertRow[]): Promise<number>;
   pruneLogs(beforeMs: number): Promise<number>;
+  /** Drops the plain HTTP request lines (NOISE_MESSAGES at info or debug) older than beforeMs. */
+  pruneNoise(beforeMs: number): Promise<number>;
   ensureLogSource(source: string): Promise<LogSourceRecord>;
   updateLogSourceError(source: string, error: string): Promise<void>;
   updateLogSourceBase(source: string, base: string): Promise<void>;

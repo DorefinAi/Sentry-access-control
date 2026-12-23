@@ -149,6 +149,22 @@ await test("request lines are hidden unless asked for, with a per-minute count",
   assert.throws(() => q("noise=yes"), /noise/);
 });
 
+await test("request lines are kept 24 h; a request that failed is kept like any other line", async () => {
+  const { transaction, db } = await load<typeof import("./db")>("./db.ts");
+  const old = Date.now() - 30 * 3_600_000;
+  transaction((d) => {
+    const ins = d.prepare("INSERT INTO logs (source, src_id, at_ms, at, system, level, logger, message, slug, item_id, fields) VALUES ('socia', ?, ?, ?, 'socia-api', ?, NULL, ?, NULL, NULL, NULL)");
+    ins.run("900", old, new Date(old).toISOString(), "info", "request completed");
+    ins.run("901", old, new Date(old).toISOString(), "error", "request completed");
+    ins.run("902", old, new Date(old).toISOString(), "info", "worker started");
+  });
+  const left = () => (db().prepare("SELECT src_id FROM logs WHERE CAST(src_id AS INTEGER) >= 900 ORDER BY src_id").all() as { src_id: string }[]).map((r) => r.src_id);
+  assert.equal(await sync.pruneLogs(), 1);
+  assert.deepEqual(left(), ["901", "902"]);
+  assert.equal((await q("range=1h&noise=1")).total, 24, "fresh request lines stay");
+  transaction((d) => void d.exec("DELETE FROM logs WHERE src_id IN ('901', '902')"));
+});
+
 await test("repeated errors are grouped with count, first and last seen", async () => {
   const groups = (await q("range=1h")).errorGroups!;
   assert.equal(groups[0].message, "render failed: text overflow");

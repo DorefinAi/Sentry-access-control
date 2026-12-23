@@ -140,6 +140,12 @@ export async function queryLogs(query: ReturnType<typeof parseLogQuery>): Promis
   };
 }
 
+/** Lines at warn or worse of these systems since fromMs that contain the text: how many, and the newest. */
+export async function logLines(systems: SystemId[], text: string, fromMs: number): Promise<{ n: number; last: LogEntry | null }> {
+  const page = await storage().logs.queryLogs({ system: systems, level: ["warn", "error"], q: text, fromMs, limit: 1 });
+  return { n: page.total, last: page.entries[0] ?? null };
+}
+
 /** The newest `limit` lines of one system, newest first. */
 export function recentLogs(system: SystemId, limit = 50): Promise<LogEntry[]> {
   return storage().logs.recentLogs(system, limit);

@@ -28,6 +28,7 @@ export interface OpsStage {
   waiting: number;
   oldestWaitingAt: string | null;
   failed: number;
+  stuck?: number; // v1.2: the true number past the stage's limit; missing from an older backend
   note: string | null;
 }
 

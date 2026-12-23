@@ -3,7 +3,8 @@
 import type { Gauge, Health, OverviewRange, StackUptime, System, TelemetryPoint, UptimeStreak } from "@/types/control";
 import { errorsPerBucket } from "./logs";
 import type { Moment } from "./moment";
-import { streakAt, uptimePct } from "./probes/health";
+import { stuckTotal } from "./ops/stuck";
+import { streakAt, uptimeOver, uptimePct } from "./probes/health";
 import { storage } from "./storage";
 import { GAUGE_SPECS, thresholds, type GaugeId } from "./thresholds";
 import { dayStartMs, ist, istDate } from "./time";
@@ -103,7 +104,7 @@ export async function streaks(m: Moment, systems: System[]): Promise<UptimeStrea
         upSince: s.upSince,
         streakSec: s.streakSec,
         longestStreakSec: s.longestStreakSec,
-        uptimePct7d: (await uptimePct(sys.id, m.atMs - 7 * DAY, m.atMs)) ?? 0,
+        uptimePct7d: await uptimePct(sys.id, m.atMs - 7 * DAY, m.atMs),
         lastOutage: s.lastOutage,
       };
     }),
@@ -112,17 +113,19 @@ export async function streaks(m: Moment, systems: System[]): Promise<UptimeStrea
 }
 
 export async function stackUptime(m: Moment): Promise<StackUptime> {
-  const [s, pct24h, pct7d] = await Promise.all([
+  const [s, day, week] = await Promise.all([
     streakAt("stack", m.atMs),
-    uptimePct("stack", m.atMs - DAY, m.atMs),
-    uptimePct("stack", m.atMs - 7 * DAY, m.atMs),
+    uptimeOver("stack", m.atMs - DAY, m.atMs),
+    uptimeOver("stack", m.atMs - 7 * DAY, m.atMs),
   ]);
   return {
     upSince: s.upSince,
     streakSec: s.streakSec,
     longestStreakSec: s.longestStreakSec,
-    uptimePct24h: pct24h ?? 0,
-    uptimePct7d: pct7d ?? 0,
+    uptimePct24h: day.pct,
+    uptimePct7d: week.pct,
+    watchedPct24h: day.watchedPct,
+    watchedPct7d: week.watchedPct,
     lastOutage: s.lastOutage,
   };
 }
@@ -165,11 +168,14 @@ export async function gauges(m: Moment, uptime: StackUptime): Promise<Gauge[]> {
   const soc = m.ops.socia.summary;
   const anyOps = !!sam || !!soc;
 
-  const stuck = anyOps ? (sam?.stuck.length ?? 0) + (soc?.stuck.length ?? 0) : null;
+  const totals = [stuckTotal(sam, m.atMs), stuckTotal(soc, m.atMs)];
+  const stuck = anyOps ? totals[0].count + totals[1].count : null;
+  const about = totals.some((x) => x.about) ? "About " : "";
   const queues = [...(sam?.queues ?? []), ...(soc?.queues ?? [])];
   const pending = anyOps ? queues.reduce((n, q) => n + q.pending, 0) : null;
-  const [upPct, levels] = await Promise.all([uptimePct("stack", m.atMs - DAY, m.atMs), thresholds()]);
-  const upKnown = upPct !== null;
+  const levels = await thresholds();
+  const upKnown = uptime.uptimePct24h !== null;
+  const watched = uptime.watchedPct24h < 99 ? ` Sentry watched ${uptime.watchedPct24h}% of the time.` : "";
   const median = sam ? sam.flow.medianMinutesToFeed : null;
   const octopus = sam?.checks.find((c) => c.id === "octopus");
   const lag = octopus?.lastOkAt ? Math.max(0, Math.round((m.atMs - Date.parse(octopus.lastOkAt)) / 1000)) : null;
@@ -179,13 +185,13 @@ export async function gauges(m: Moment, uptime: StackUptime): Promise<Gauge[]> {
   const why = (src: string | null) => src ?? "No data";
 
   return [
-    dial("stuck", stuck, String(stuck), stuck === null ? why(m.ops.samvadia.problem ?? m.ops.socia.problem) : stuck ? `${stuck} ${stuck === 1 ? "story waits" : "stories wait"} past the stage limit` : "Nothing stuck", levels),
+    dial("stuck", stuck, String(stuck), stuck === null ? why(m.ops.samvadia.problem ?? m.ops.socia.problem) : stuck ? `${about}${stuck} ${stuck === 1 ? "story waits" : "stories wait"} past the stage limit` : "Nothing stuck", levels),
     dial("queue", pending, String(pending), pending === null ? why(m.ops.samvadia.problem) : `${pending} ${pending === 1 ? "job" : "jobs"} pending in the job queues`, levels),
     dial(
       "uptime",
       upKnown ? uptime.uptimePct24h : null,
       `${uptime.uptimePct24h}%`,
-      !upKnown ? "No health history yet" : uptime.lastOutage ? `Last outage: ${uptime.lastOutage.reason}` : "No outage in the last 24 h",
+      !upKnown ? "No health history yet" : `${uptime.lastOutage ? `Last outage: ${uptime.lastOutage.reason}` : "No outage seen in the last 24 h"}${watched && "."}${watched}`,
       levels,
     ),
     dial("to-feed", median, `${median} min`, sam ? `${sam.flow.inFeed} stories in the feed today` : why(m.ops.samvadia.problem), levels),

@@ -234,6 +234,19 @@ await test("a gap (Sentry was off) is not filled in", async () => {
   assert.equal(await health.healthAt("ftp", T + 40 * MIN), null, "nothing known in the gap");
 });
 
+await test("uptime says how much was watched, and a streak does not cross the time Sentry was off", async () => {
+  for (let i = 0; i <= 20; i++) await health.recordHealth("gap", "ok", "fine", T + i * 30_000); // 10 min
+  for (let i = 0; i <= 10; i++) await health.recordHealth("gap", "ok", "fine", T + 95 * MIN + i * 30_000); // 5 min, 85 min later
+  assert.deepEqual(await health.uptimeOver("gap", T, T + 100 * MIN), { pct: 100, watchedPct: 15 });
+  assert.deepEqual(await health.uptimeOver("never", T, T + MIN), { pct: null, watchedPct: 0 });
+  const s = await health.streakAt("gap", T + 100 * MIN);
+  assert.equal(s.streakSec, 300);
+  assert.equal(s.longestStreakSec, 600);
+  assert.equal(Date.parse(s.upSince), T + 95 * MIN);
+  for (let i = 0; i <= 4; i++) await health.recordHealth("gap", "ok", "fine", T + 108 * MIN + i * 30_000); // a restart: 8 min
+  assert.equal((await health.streakAt("gap", T + 110 * MIN)).streakSec, 900, "a short restart does not end it");
+});
+
 await test("parseXVideosFlag reads only XVIDEOS key and ignores all other env keys", () => {
   const sample = "SECRET_KEY=do_not_read\n# comment\nXVIDEOS=\"true\" # inline comment\nOTHER=123\n";
   assert.deepEqual(probes.parseXVideosFlag(sample), { configured: true, enabled: true, rawState: "true" });

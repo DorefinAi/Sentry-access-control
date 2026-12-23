@@ -35,7 +35,14 @@ function Flow({ f }: { f: DailyReport["flow"] }) {
 function Uptime({ rows }: { rows: DailyReport["uptime"] }) {
   const theme = useTheme();
   const sorted = rows.toSorted((a, b) => a.pct - b.pct);
+  const watched = Math.max(...rows.map((r) => r.watchedPct));
   return (
+    <>
+    {watched < 99 ? (
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+        Sentry was on for {watched < 1 ? "under 1" : Math.round(watched)}% of this day. The rest is not counted.
+      </Typography>
+    ) : null}
     <Box component="ul" sx={{ listStyle: "none", m: 0, p: 0, display: "grid", gap: 0.75 }}>
       {sorted.map((u) => {
         const h = uptimeHealth(u.pct);
@@ -59,6 +66,7 @@ function Uptime({ rows }: { rows: DailyReport["uptime"] }) {
         );
       })}
     </Box>
+    </>
   );
 }
 

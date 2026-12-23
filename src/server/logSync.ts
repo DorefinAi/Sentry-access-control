@@ -16,6 +16,7 @@ const INTERVAL_MS = 15_000;
 const PAGE = 1000;
 const MAX_PAGES_PER_PULL = 10; // a backlog catches up over a few ticks instead of one long one
 const KEEP_DAYS = 30;
+const KEEP_REQUESTS_HOURS = 24; // plain HTTP request lines: most of what Socia writes, useful only while fresh
 const LEVELS: LogLevel[] = ["debug", "info", "warn", "error"];
 
 const ALLOWED: Record<PeopleSystem, SystemId[]> = {
@@ -154,9 +155,10 @@ export async function pullSource(source: PeopleSystem, fetchImpl?: typeof fetch)
   return stored;
 }
 
-/** Drops stored lines older than KEEP_DAYS. */
-export function pruneLogs(now = Date.now()): Promise<number> {
-  return storage().logs.pruneLogs(now - KEEP_DAYS * 86_400_000);
+/** Drops stored lines older than KEEP_DAYS, and plain request lines older than KEEP_REQUESTS_HOURS. */
+export async function pruneLogs(now = Date.now()): Promise<number> {
+  const logsStore = storage().logs;
+  return (await logsStore.pruneLogs(now - KEEP_DAYS * 86_400_000)) + (await logsStore.pruneNoise(now - KEEP_REQUESTS_HOURS * 3_600_000));
 }
 
 const g = globalThis as typeof globalThis & { __sentryLogSync?: { timer: ReturnType<typeof setInterval>; running: Promise<void> | null; lastPrune: number } };

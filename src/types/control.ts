@@ -60,7 +60,8 @@ export interface System {
   summary: string; // one plain line: "Serving; 2 failed jobs in the media queue"
   where: string; // "localhost:8000", "Windows service postgresql-x64-18"
   lastHeartbeat: string | null;
-  uptimePct24h: number | null; // 0–100
+  uptimePct24h: number | null; // 0–100, of the watched time
+  watchedPct24h: number; // how much of the 24 h Sentry was on
   version?: string;
   metrics: Metric[];
   queues?: QueueStat[];
@@ -166,7 +167,7 @@ export interface UptimeStreak {
   upSince: string; // start of the current streak
   streakSec: number; // up to asOf
   longestStreakSec: number; // best streak in the last 30 days
-  uptimePct7d: number;
+  uptimePct7d: number | null; // of the watched time; null when Sentry watched none of it
   lastOutage: Outage | null;
 }
 
@@ -174,8 +175,10 @@ export interface StackUptime {
   upSince: string; // the whole stack: since the last time any critical stage was down
   streakSec: number;
   longestStreakSec: number;
-  uptimePct24h: number;
-  uptimePct7d: number;
+  uptimePct24h: number | null; // of the watched time; null when Sentry watched none of it
+  uptimePct7d: number | null;
+  watchedPct24h: number; // how much of the window Sentry was on, 0-100
+  watchedPct7d: number;
   lastOutage: Outage | null;
 }
 
@@ -521,7 +524,7 @@ export interface DailyReport {
   date: string; // YYYY-MM-DD
   generatedAt: string;
   narrative: AiSummary;
-  uptime: { system: SystemId; name: string; pct: number }[];
+  uptime: { system: SystemId; name: string; pct: number; watchedPct: number }[]; // watchedPct: how much of the day Sentry was on
   flow: {
     storiesIn: number;
     bySource: { portal: number; outlook: number; whatsapp: number };

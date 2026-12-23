@@ -61,7 +61,7 @@ function SystemTile({ s, st, now }: { s: System; st: UptimeStreak | undefined; n
         {s.summary}
       </Typography>
       <Typography variant="caption" color="text.secondary" sx={{ fontFamily: MONO_STACK, whiteSpace: "nowrap", textAlign: "right" }} title={s.lastHeartbeat ? `Heartbeat ${exactIst(s.lastHeartbeat)}` : "No heartbeat yet"}>
-        {st ? `${st.uptimePct7d.toFixed(st.uptimePct7d >= 99.95 ? 0 : 1)}% 7d` : s.lastHeartbeat ? relative(s.lastHeartbeat, now) : "no beat"}
+        {st && st.uptimePct7d !== null ? `${st.uptimePct7d.toFixed(st.uptimePct7d >= 99.95 ? 0 : 1)}% 7d` : s.lastHeartbeat ? relative(s.lastHeartbeat, now) : "no beat"}
       </Typography>
     </Box>
   );

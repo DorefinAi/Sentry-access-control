@@ -11,7 +11,7 @@ import { pruneIncidents } from "./incidents";
 import { refreshChanges } from "./changes";
 import { runDetection, type DetectResult } from "./detect/engine";
 import type { DetectContext } from "./detect/rules";
-import { errorCounts, repeatedErrors } from "./logs";
+import { errorCounts, logLines, repeatedErrors } from "./logs";
 import { freshSummary, opsProblem, opsState, pruneOps, pullAllOps, snapshotAt } from "./ops/pull";
 import { OPS_SOURCES, type OpsSource } from "./ops/types";
 import { ownerEnvSet } from "./ownerApi";
@@ -212,7 +212,7 @@ export async function detectionContext(now = nowMs()): Promise<DetectContext> {
       systems: w.snap.systems,
       ops: await opsFromSnapshot(w.snap, now),
       errorCounts,
-      repeatedErrors: (from, to, min) => repeatedErrors(from, to, min),
+      repeatedErrors: (from, to, min) => repeatedErrors(from, to, min), logLines,
       logsStale: new Set<OpsSource>(),
       storiesInAt: async (t) => {
         const stored = await snapshotAt("samvadia", t);
@@ -241,7 +241,7 @@ export async function detectionContext(now = nowMs()): Promise<DetectContext> {
     systems,
     ops,
     errorCounts,
-    repeatedErrors: (from, to, min) => repeatedErrors(from, to, min),
+    repeatedErrors: (from, to, min) => repeatedErrors(from, to, min), logLines,
     logsStale: await staleLogSources(now),
     storiesInAt: async (t) => {
       const snap = await snapshotAt("samvadia", t);

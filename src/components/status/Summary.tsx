@@ -182,15 +182,20 @@ export function StackUptimePanel({ u, asOf, replay, n }: { u: StackUptime; asOf:
       <Box sx={{ display: "flex", gap: 3, mt: 1.25 }}>
         {(
           [
-            ["24 h", u.uptimePct24h],
-            ["7 d", u.uptimePct7d],
+            ["24 h", u.uptimePct24h, u.watchedPct24h],
+            ["7 d", u.uptimePct7d, u.watchedPct7d],
           ] as const
-        ).map(([label, pct]) => (
+        ).map(([label, pct, watched]) => (
           <Box key={label}>
-            <Typography sx={{ fontFamily: MONO_STACK, fontSize: "1.125rem", fontWeight: 500 }}>{pct.toFixed(pct >= 99.95 ? 0 : 1)}%</Typography>
+            <Typography sx={{ fontFamily: MONO_STACK, fontSize: "1.125rem", fontWeight: 500 }}>{pct === null ? "–" : `${pct.toFixed(pct >= 99.95 ? 0 : 1)}%`}</Typography>
             <ConsoleLabel component="p" sx={{ fontSize: "0.6875rem" }}>
               Uptime {label}
             </ConsoleLabel>
+            {watched < 99 ? (
+              <Typography variant="caption" component="p" color="text.secondary">
+                Sentry was on {watched < 1 ? "under 1" : Math.round(watched)}% of it
+              </Typography>
+            ) : null}
           </Box>
         ))}
       </Box>

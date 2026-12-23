@@ -9,7 +9,7 @@ import path from "node:path";
 const project = process.cwd();
 for (const line of readFileSync(path.join(project, ".env.local"), "utf8").split(/\r?\n/)) {
   const m = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim());
-  if (m && /^(SAMVADIA|SOCIA)_(API_URL|OWNER_KEY)$/.test(m[1])) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+  if (m && /^((SAMVADIA|SOCIA)_(API_URL|OWNER_KEY)|[A-Z_]+_URL|SENTRY_(BACKUP_DIR|DISKS))$/.test(m[1]) && !/^(DATABASE|POSTGRES|SENTRY_INGEST)_URL$/.test(m[1])) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
 }
 const dir = mkdtempSync(path.join(tmpdir(), "sentry-live-check-"));
 // The database runs in WAL mode: a plain file copy can miss what is still in the -wal file, so take a
@@ -22,6 +22,7 @@ if (existsSync(real)) {
   src.close();
 }
 if (existsSync(path.join(project, "thresholds.local.json"))) copyFileSync(path.join(project, "thresholds.local.json"), path.join(dir, "thresholds.local.json"));
+process.env.SENTRY_REPOS_ROOT ??= path.resolve(project, "..");
 process.chdir(dir);
 
 const src = new URL("../src/server/", import.meta.url);

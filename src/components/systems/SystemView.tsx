@@ -17,7 +17,7 @@ import { AlertRows } from "@/components/alerts/AlertRows";
 function Metrics({ s }: { s: SystemDetail }) {
   const theme = useTheme();
   const base: { label: string; value: string; health?: SystemDetail["health"]; raw?: string }[] = [
-    { label: "Uptime, 24 h", value: s.uptimePct24h === null ? "not known" : `${s.uptimePct24h.toFixed(1)}%` },
+    { label: "Uptime, 24 h", value: s.uptimePct24h === null ? "not known" : `${s.uptimePct24h.toFixed(1)}%${s.watchedPct24h < 99 ? ` (Sentry on ${s.watchedPct24h < 1 ? "under 1" : Math.round(s.watchedPct24h)}%)` : ""}` },
     ...(s.version ? [{ label: "Version", value: s.version }] : []),
     ...s.metrics,
   ];

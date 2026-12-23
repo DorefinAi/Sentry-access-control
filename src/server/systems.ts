@@ -8,7 +8,7 @@ import { notFound } from "./http";
 import { errorCounts, recentLogs } from "./logs";
 import { liveMoment, type Moment } from "./moment";
 import type { OpsSource } from "./ops/types";
-import { uptimePct } from "./probes/health";
+import { uptimeOver } from "./probes/health";
 import { backendOf, processSystems } from "./probes/probes";
 import { storage } from "./storage";
 import { isSystemId } from "./validate";
@@ -92,7 +92,7 @@ export async function buildSystem(id: SystemId, m: Moment, opts?: { errorCount?:
   const errCount = opts?.errorCount ?? 0;
   const hours = opts?.rangeHours ?? 24;
   const commit = latestChangeForSystem(id, info.repoPath, m.atMs);
-  const [uptimePct24h, lastError] = await Promise.all([uptimePct(id, m.atMs - DAY, m.atMs), lastErrorOf(id, m.atMs)]);
+  const [uptime, lastError] = await Promise.all([uptimeOver(id, m.atMs - DAY, m.atMs), lastErrorOf(id, m.atMs)]);
   return {
     id,
     name: info.name,
@@ -101,7 +101,8 @@ export async function buildSystem(id: SystemId, m: Moment, opts?: { errorCount?:
     summary: sh.reason || (source ? (m.ops[source].problem ?? "No data") : "No data"),
     where: info.where,
     lastHeartbeat,
-    uptimePct24h,
+    uptimePct24h: uptime.pct,
+    watchedPct24h: uptime.watchedPct,
     metrics,
     ...(queues ? { queues } : {}),
     lastError,

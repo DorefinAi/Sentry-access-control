@@ -81,7 +81,7 @@ The rule levels, `heartbeatGoneSec` (3600), `autoIncidentMinutes` (5) and `opsSt
 ## Logs
 
 - Sentry pulls `GET /owner/logs` from each backend every 15 s (`src/server/logSync.ts`), with the same key as the People page, actor `sentry-sync`. Contract: `c:\vartmaan\code\dev-docs\ops-logs-contract.md`.
-- Lines are stored in `sentry.local.db` (gitignored, Node's built-in `node:sqlite`, Node 22.13+) and kept for 30 days. With no backend configured the page says so and shows only what was stored before.
+- Lines are stored in `sentry.local.db` (gitignored, Node's built-in `node:sqlite`, Node 22.13+) and kept for 30 days; plain HTTP request lines for 24 hours. With no backend configured the page says so and shows only what was stored before.
 - Every line is redacted twice: by the backend and again by Sentry (`src/server/redact.ts`).
 - HTTP request lines ("incoming request" / "request completed", over 90% of what is stored) are hidden by default. The list header shows how many were hidden and their rate per minute; the "Request lines" switch (`noise=1` in the link) shows them.
 - Errors in the current view are grouped by message (count, first seen, last seen, a "Show" button that filters to them).

@@ -6,11 +6,13 @@ import { storyName } from "@/lib/storyRef";
 import type { Evidence, Runbook, Severity, SystemId } from "@/types/control";
 import { SYSTEM_LABEL } from "@/types/people";
 import { systemName } from "../catalog";
+import { stuckByStage, waited } from "../ops/stuck";
 import type { OpsSource, OpsSummary } from "../ops/types";
 import type { ProbeResult, SystemHealth } from "../probes/probes";
 import type { RuleLevels } from "../thresholds";
 import { hhmm, istDate, istHour } from "../time";
 import { hostHealth } from "./hostRules";
+import { logWatch } from "./logRules";
 
 export interface Finding {
   ruleId: string;
@@ -36,12 +38,19 @@ export interface RepeatedError {
   lastAt: string;
 }
 
+export interface LogMatch {
+  n: number;
+  last: { id: string; at: string; message: string } | null;
+}
+
 export interface DetectContext {
   now: number;
   levels: RuleLevels;
   probes: ProbeResult[];
   systems: Record<SystemId, SystemHealth>;
   ops: Record<OpsSource, { configured: boolean; summary: OpsSummary | null; problem: string | null }>;
+  /** Lines at warn or worse of these systems since fromMs that contain the text: how many, and the newest. */
+  logLines?: (systems: SystemId[], text: string, fromMs: number) => LogMatch | Promise<LogMatch>;
   /** Error lines per system with at_ms in [fromMs, toMs). */
   errorCounts: (fromMs: number, toMs: number) => ErrorCount[] | Promise<ErrorCount[]>;
   /** Error messages seen at least `min` times in [fromMs, toMs), per system. */
@@ -214,10 +223,10 @@ export const errorRepeat: Rule = async (ctx) =>
 
 const CHECK_SEVERITY: Record<string, Severity> = { ftp: "critical", share: "critical" };
 const CHECK_HELP: Record<string, { check: string[]; fix: string[] }> = {
-  ftp: { check: ["Is the FTP server running (127.0.0.1:2121 locally)?", "Is a file over the upload size limit?", "Look at the Samvadia worker errors on Logs."], fix: ["Start the FTP server or fix its login.", "Re-run the failed uploads from the desk."] },
+  ftp: { check: ["Read the check's last error on the FTP page.", "Can this PC reach the newsroom FTP server?", "Does it say \"only reads there\"? Then Samvadia is set to read only, and refused to write."], fix: ["If the server is away, ask newsroom IT.", "Re-run the failed uploads from the desk once it answers.", "Turning writing on is a setting of Samvadia (FTP_WRITE_ROOT); the owner decides that."] },
   share: { check: ["Can this PC open the breaking-news share?", "Did the share password or path change?"], fix: ["Reconnect the share (net use) and check Socia's share settings.", "Socia picks the files up again on its next scan."] },
   outlook: { check: ["Is the desk mailbox reachable in Outlook on the web?", "Did the Microsoft Graph app secret expire?"], fix: ["Renew the secret or sign-in, then wait for the next poll."] },
-  whatsapp: { check: ["Is the WhatsApp webhook still registered with Meta?", "Did the access token expire?"], fix: ["Renew the token or re-register the webhook."] },
+  whatsapp: { check: ["Is the WhatsApp Worker at Cloudflare up (WhatsApp page)? Messages arrive there first, and Samvadia collects them.", "Do Samvadia's logs say it cannot collect from the Worker?", "Did the Meta access token expire?"], fix: ["Worker down: check it in the Cloudflare dashboard. Messages wait there until Samvadia collects them.", "Token expired: renew it in Meta and in Samvadia's settings."] },
   octopus: { check: ["Can the feed URL be opened?", "Is Octopus itself up (ask Octopus IT)?"], fix: ["Restore the feed, or ask Octopus IT to restart their poller."] },
 };
 
@@ -291,22 +300,20 @@ export const HUMAN_STAGES = new Set(["desk", "operator"]);
 export const storiesStuck: Rule = (ctx) => {
   const out: Finding[] = [];
   for (const source of ["samvadia", "socia"] as OpsSource[]) {
-    const stuck = (ctx.ops[source].summary?.stuck ?? []).filter((s) => s.minutes >= ctx.levels.stuckMinMinutes);
-    const byStage = new Map<string, typeof stuck>();
-    for (const s of stuck) byStage.set(s.stage, [...(byStage.get(s.stage) ?? []), s]);
-    for (const [stage, items] of byStage) {
-      const oldest = items.reduce((a, b) => (b.minutes > a.minutes ? b : a));
+    for (const { stage, count, about, oldestMin, items } of stuckByStage(ctx.ops[source].summary, ctx.now, ctx.levels.stuckMinMinutes)) {
+      const oldest = items[0];
+      const number = `${about ? "about " : ""}${plural(count, "story", "stories")}`;
       const systems = STAGE_SYSTEMS[stage] ?? [source === "samvadia" ? "samvadia-api" : "socia-api"];
       out.push({
         ruleId: "stories-stuck",
         target: `${source}:${stage}`,
-        severity: !HUMAN_STAGES.has(stage) && items.length >= 5 ? "critical" : "warning",
-        title: `${plural(items.length, "story", "stories")} stuck at ${stage} in ${SYSTEM_LABEL[source]} (oldest ${oldest.minutes} min)`,
+        severity: !HUMAN_STAGES.has(stage) && count >= 5 ? "critical" : "warning",
+        title: `${about ? "About " : ""}${plural(count, "story", "stories")} stuck at ${stage} in ${SYSTEM_LABEL[source]} (oldest ${waited(oldestMin)})`,
         systems,
         evidence: [...items.slice(0, 10).map((s): Evidence => ({ kind: "trace", id: s.slug, label: storyName(s.slug, s.headline) })), ...systems.map(sys)],
         runbook: {
-          meaning: `${SYSTEM_LABEL[source]} reports ${plural(items.length, "story", "stories")} waiting at ${stage} longer than its limit. The oldest, ${storyName(oldest.slug, oldest.headline)}, has waited ${oldest.minutes} min.`,
-          checkFirst: [`Open the trace of ${storyName(oldest.slug, oldest.headline)}.`, `Is the system behind ${stage} healthy on Systems?`, "Is a person needed (desk decision, operator)?"],
+          meaning: `${SYSTEM_LABEL[source]} reports ${number} waiting at ${stage} longer than its limit. The oldest${oldest ? `, ${storyName(oldest.slug, oldest.headline)},` : ""} has waited ${waited(oldestMin)}.`,
+          checkFirst: [oldest ? `Open the trace of ${storyName(oldest.slug, oldest.headline)}.` : `Look for the oldest story at ${stage} in ${SYSTEM_LABEL[source]}.`, `Is the system behind ${stage} healthy on Systems?`, "Is a person needed (desk decision, operator)?"],
           fix: ["Unblock the stage (restart the worker, fix the upload, decide on the desk).", "The alert clears when nothing is stuck there any more."],
         },
       });
@@ -429,6 +436,7 @@ export const RULES: Record<string, Rule> = {
   "backup-old": backupOld,
   "check-quiet": checkQuiet,
   "server-health": hostHealth,
+  "log-watch": logWatch,
 };
 
 /** Which backend's summary an alert depends on (from its rule and target), or null. */
@@ -449,7 +457,7 @@ export interface Blind {
   keys?: Set<string>; // single rule + target pairs ("heartbeat-stale:hb:samvadia:worker")
 }
 
-const LOG_RULES = new Set(["error-spike", "error-repeat"]);
+const LOG_RULES = new Set(["error-spike", "error-repeat", "log-watch"]);
 
 /** The backend a system id's log lines come from ("samvadia-worker" -> samvadia). */
 const logSourceOf = (target: string): OpsSource | null => (target.startsWith("samvadia-") ? "samvadia" : target.startsWith("socia-") ? "socia" : null);
