@@ -43,6 +43,7 @@ import type {
   Trace,
   TraceSearchResult,
 } from "@/types/control";
+import type { Analytics } from "@/types/analytics";
 import type { OwnerOverride, OwnerUser, PeopleHistory, PeopleOverview, PeoplePatch, PeopleSystem, UserPermissions } from "@/types/people";
 
 export class ApiRequestError extends Error {
@@ -165,6 +166,7 @@ export const patchIncident = (id: string, patch: IncidentPatch) => request<Incid
 export const incidentExportUrl = (id: string) => `/api/incidents/${encodeURIComponent(id)}/export?format=md`;
 
 export const getDailyReport = (date: string, signal?: AbortSignal) => request<DailyReport>(withQuery("/api/reports/daily", { date }), { signal });
+export const getAnalytics = (from: string, to: string, signal?: AbortSignal) => request<Analytics>(withQuery("/api/analytics", { from, to }), { signal });
 export const getLogins = (date: string, app?: AppName, signal?: AbortSignal) => request<LoginReport>(withQuery("/api/logins", { date, app }), { signal });
 export const getBuildLog = (signal?: AbortSignal) => request<BuildLogEntry[]>("/api/build-log", { signal });
 

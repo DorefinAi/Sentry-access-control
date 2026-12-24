@@ -1,8 +1,9 @@
-// Reads the four ops endpoints of each backend (dev-docs/ops-status-contract.md) through the owner
+// Reads the ops endpoints of each backend (dev-docs/ops-status-contract.md) through the owner
 // API client (same key, actor and error rules as People and logs). Every answer is checked: a
 // summary without its required lists is refused (a 502 with a plain reason); single bad items in
 // a list are dropped. Free text is redacted again and cut to size.
 import { storyRef } from "@/lib/storyRef";
+import type { Analytics } from "@/types/analytics";
 import type { QueueStat } from "@/types/control";
 import { SYSTEM_LABEL } from "@/types/people";
 import { HttpError } from "../http";
@@ -207,6 +208,47 @@ export async function fetchStory(source: OpsSource, slug: string, fetchImpl?: ty
     state: state(body.state),
     stuckAt: str(body.stuckAt, 40),
     steps,
+  };
+}
+
+/** Newsroom figures for a range of IST days (contract section 7, Samvadia only). */
+export async function fetchAnalytics(from: string, to: string, fetchImpl?: typeof fetch): Promise<Omit<Analytics, "speed" | "firstDay">> {
+  const q = new URLSearchParams({ from, to });
+  const b = await ownerFetch("samvadia", `ops/analytics?${q}`, OPS_ACTOR, { what: "GET /owner/ops/analytics" }, fetchImpl);
+  if (!isRecord(b) || ![b.days, b.districts, b.reporters, b.unmatched, b.hours].every(Array.isArray) || !isRecord(b.load)) throw bad("samvadia", "the analytics figures");
+  const names = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x).map((x) => x.slice(0, 120)) : []);
+  const day = (v: unknown, fallback: string) => (typeof v === "string" && DATE_RE.test(v) ? v : fallback);
+  const byHour = new Map(list(b.hours).map((h) => [h.hour, count(h.stories)]));
+  return {
+    generatedAt: time(b.generatedAt) ?? new Date().toISOString(),
+    from: day(b.from, from),
+    to: day(b.to, to),
+    today: day(b.today, to),
+    days: keep(
+      list(b.days),
+      (d) =>
+        typeof d.date === "string" && DATE_RE.test(d.date)
+          ? { date: d.date, stories: count(d.stories), whatsapp: count(d.whatsapp), outlook: count(d.outlook), portal: count(d.portal), reporters: count(d.reporters), unmatched: count(d.unmatched), districtKnown: count(d.districtKnown), approved: count(d.approved) }
+          : null,
+      400,
+    ),
+    districts: keep(list(b.districts), (d) => ({ name: str(d.name, 120), stories: count(d.stories), today: count(d.today), reporters: count(d.reporters), approved: count(d.approved) }), 200),
+    emptyDistricts: names(b.emptyDistricts),
+    reporters: keep(
+      list(b.reporters),
+      (r) => {
+        const name = str(r.name, 120);
+        return name
+          ? { name, code: str(r.code, 40) ?? "", stories: count(r.stories), today: count(r.today), daysActive: count(r.daysActive), whatsapp: count(r.whatsapp), outlook: count(r.outlook), portal: count(r.portal), withFiles: count(r.withFiles), mostlyFrom: str(r.mostlyFrom, 120) }
+          : null;
+      },
+      2000,
+    ),
+    silentReporters: names(b.silentReporters),
+    unmatched: keep(list(b.unmatched), (u) => (typeof u.source === "string" ? { source: u.source.slice(0, 40), stories: count(u.stories), senders: count(u.senders) } : null), 10),
+    hours: Array.from({ length: 24 }, (_, hour) => ({ hour, stories: byHour.get(hour) ?? 0 })),
+    fullDays: count(b.fullDays),
+    load: { lateJobs: count(b.load.lateJobs), databaseBytes: optNum(b.load.databaseBytes) },
   };
 }
 

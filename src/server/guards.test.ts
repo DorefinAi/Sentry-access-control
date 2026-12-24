@@ -135,6 +135,9 @@ await test("routes that relied on the proxy now answer 401 without a session, 20
   assert.equal((await chat.POST(req("POST"))).status, 401);
   assert.equal((await chat.POST(req("POST", { origin: "http://localhost:3001", cookie }))).status, 403, "cross-site write refused even with a session");
   assert.equal((await overview.GET(req("GET", { cookie }))).status, 200);
+  const analytics = await load<typeof import("../app/api/analytics/route")>("../app/api/analytics/route.ts");
+  assert.equal((await analytics.GET(req("GET"))).status, 401);
+  assert.equal((await analytics.GET(req("GET", { cookie }))).status, 403, "Analytics compares reporters by name: owners and admins only");
 });
 
 await test("the sign-in throttle map stays bounded and drops unlocked counters before locks", () => {

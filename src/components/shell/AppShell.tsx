@@ -1,6 +1,6 @@
 "use client";
 
-// Cloudflare-inspired console shell: slim left sidebar (Overview, Analytics & Logs,
+// Cloudflare-inspired console shell: slim left sidebar (Overview, Logs & Reports,
 // Pipelines, Incidents & Alerts, Trace, Changes, Access & People, Settings),
 // light-first top bar (breadcrumb, search, 1h/24h/7d time range, Refresh,
 // notifications, theme toggle, Ask), and footer event ticker.
@@ -10,6 +10,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { Box, Button, Drawer, IconButton, InputAdornment, OutlinedInput, Tooltip, Typography } from "@mui/material";
 import {
   Activity,
+  ChartColumn,
   Bell,
   ChevronRight,
   ChevronsLeft,
@@ -109,13 +110,14 @@ function BrandMark({ collapsed = false }: { collapsed?: boolean }) {
 
 function breadcrumbParts(pathname: string): { label: string; href?: string }[] {
   if (pathname === "/") return [{ label: "Overview" }];
-  if (pathname.startsWith("/logs")) return [{ label: "Analytics & Logs" }];
-  if (pathname.startsWith("/telemetry")) return [{ label: "Analytics & Logs", href: "/logs" }, { label: "Telemetry" }];
+  if (pathname.startsWith("/analytics")) return [{ label: "Analytics" }];
+  if (pathname.startsWith("/logs")) return [{ label: "Logs & Reports" }];
+  if (pathname.startsWith("/telemetry")) return [{ label: "Logs & Reports", href: "/logs" }, { label: "Telemetry" }];
   if (pathname.startsWith("/reports/incidents/")) {
     const id = decodeURIComponent(pathname.slice("/reports/incidents/".length));
     return [{ label: "Incidents & Alerts", href: "/alerts" }, { label: id }];
   }
-  if (pathname.startsWith("/reports")) return [{ label: "Analytics & Logs", href: "/logs" }, { label: "Reports" }];
+  if (pathname.startsWith("/reports")) return [{ label: "Logs & Reports", href: "/logs" }, { label: "Reports" }];
   if (pathname.startsWith("/pipelines")) return [{ label: "Pipelines" }];
   if (pathname.startsWith("/alerts")) return [{ label: "Incidents & Alerts" }];
   if (pathname.startsWith("/notifications")) return [{ label: "Incidents & Alerts", href: "/alerts" }, { label: "Notifications" }];
@@ -176,7 +178,9 @@ function Nav({
 
   const items: NavItem[] = [
     { id: "overview", href: "/", label: "Overview", icon: LayoutDashboard, match: (p) => p === "/" || p.startsWith("/systems") },
-    { id: "logs", href: "/logs", label: "Analytics & Logs", icon: Activity, match: (p) => p.startsWith("/logs") || p.startsWith("/telemetry") || (p.startsWith("/reports") && !p.startsWith("/reports/incidents")) },
+    // Compares reporters by name: owners and admins only (the API refuses everyone else too)
+    ...(role === "owner" || role === "admin" ? [{ id: "analytics", href: "/analytics", label: "Analytics", icon: ChartColumn, match: (p: string) => p.startsWith("/analytics") }] : []),
+    { id: "logs", href: "/logs", label: "Logs & Reports", icon: Activity, match: (p) => p.startsWith("/logs") || p.startsWith("/telemetry") || (p.startsWith("/reports") && !p.startsWith("/reports/incidents")) },
     { id: "pipelines", href: "/pipelines", label: "Pipelines", icon: Waypoints, match: (p) => p.startsWith("/pipelines") },
     { id: "alerts", href: "/alerts", label: "Incidents & Alerts", icon: ShieldAlert, match: (p) => p.startsWith("/alerts") || p.startsWith("/reports/incidents") || p.startsWith("/notifications"), badge: "alerts" },
     { id: "trace", href: "/trace", label: "Trace", icon: Route, match: (p) => p.startsWith("/trace") },

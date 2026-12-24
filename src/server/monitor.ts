@@ -106,6 +106,21 @@ export async function latestProbes(now = nowMs()): Promise<{ at: number | null; 
   return { at: s.probeAt, probes: s.probes, systems: s.systems };
 }
 
+const TIMES_KEPT = 20; // 10 minutes of rounds
+const gt = globalThis as typeof globalThis & { __sentryTimes?: Map<string, (number | null)[]> };
+
+/** How long the last checks of one address took, oldest first; null for a check without a good answer. */
+export const recentTimes = (target: string): (number | null)[] => gt.__sentryTimes?.get(target) ?? [];
+
+/** Remembers the response time of every web check of a round. */
+export function rememberTimes(results: ProbeResult[]): void {
+  const times = (gt.__sentryTimes ??= new Map());
+  for (const r of results) {
+    if (!r.target.startsWith("http:") || r.health === "unknown") continue;
+    times.set(r.target, [...(times.get(r.target) ?? []), r.health === "ok" ? (r.value ?? null) : null].slice(-TIMES_KEPT));
+  }
+}
+
 /** One probe round: probes → system health → health samples (or read latest ingested snapshot in web mode). */
 export async function probeRound(deps?: ProbeDeps): Promise<Record<SystemId, SystemHealth>> {
   const resolvedDeps = deps ?? (await defaultProbeDeps());
@@ -123,6 +138,7 @@ export async function probeRound(deps?: ProbeDeps): Promise<Record<SystemId, Sys
     return w.snap.systems;
   }
   const results = await runProbes(resolvedDeps);
+  rememberTimes(results);
   const reasons = new Map<SystemId, string>();
   for (const id of ["samvadia-api", "samvadia-worker", "socia-api", "socia-ingest", "socia-render", "socia-publish", "socia-crons", "website-push", "x-videos", "postgres", "backups", "ftp", "ollama", "server", "assignment-desk", "reporter-portal", "reporter-portal-cloud", "digital-desk", "socia-site", "product-site", "whatsapp", "outlook", "octopus", "x"] as SystemId[]) {
     reasons.set(id, await noDataReason(id, resolvedDeps.now));
